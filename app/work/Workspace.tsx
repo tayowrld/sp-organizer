@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import { clearLocal, readLocal, writeLocal, changeQueue, type Pending } from './storage'
 import TaskCalendar from './TaskCalendar'
 import { projectTasks } from './projection'
+import { taskState } from './task-state'
 import { PhotoField, RecipientFields, ResultForm } from './Controls'
 import { readPhoto } from './photo'
 import type { snapshot, Task } from '../operations'
@@ -27,7 +28,7 @@ function haptic() {
   if ('vibrate' in navigator) navigator.vibrate(12)
 }
 
-function SwipeTaskRow({ task, meta, overdue, onOpen, onComplete }: { task: Task; meta: string; overdue: boolean; onOpen: () => void; onComplete: () => void }) {
+function SwipeTaskRow({ task, meta, state, onOpen, onComplete }: { task: Task; meta: string; state: ReturnType<typeof taskState>; onOpen: () => void; onComplete: () => void }) {
   const [offset, setOffset] = useState(0)
   const start = useRef({ x: 0, y: 0 })
   const dragging = useRef(false)
@@ -70,7 +71,7 @@ function SwipeTaskRow({ task, meta, overdue, onOpen, onComplete }: { task: Task;
     <button className='work-task-summary' style={{ transform: `translate3d(${offset}px, 0, 0)` }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { dragging.current = false; setOffset(0) }} onClick={() => { if (suppressClick.current) { suppressClick.current = false; return } if (offset) setOffset(0); else onOpen() }}>
       <span className={task.workflow === 'выполнена' ? 'task-check completed' : 'task-check'} aria-hidden='true'>{task.workflow === 'выполнена' && <Check size={14} />}</span>
       <span className='work-summary-content'><span className='work-summary-top'><strong>{task.title}</strong></span><span className='work-summary-meta'>{meta}</span><span className='work-summary-description'>{task.description}</span></span>
-      <span className={overdue ? 'work-row-status urgent' : 'work-row-status'} title={task.workflow}><i /><span>{task.workflow}</span></span>
+      <span className={state === 'просрочена' ? 'work-row-status urgent' : 'work-row-status'} data-task-state={state} title={state === 'просрочена' ? `${task.workflow} · Просрочена` : task.workflow}><i /><span>{task.workflow}</span></span>
     </button>
   </div>
 }
@@ -116,12 +117,13 @@ export default function Workspace() {
   const [serverData, setData] = useState<Data | null>(null)
   const [tab, setTab] = useState('Задачи')
   const [view, setView] = useState('Список')
-  const [selectedTask, setSelectedTask] = useState<number | null>(null)
+  const [selectedTask, setSelectedTask] = useState<number | string | null>(null)
   const [message, setMessage] = useState('Загрузка…')
   const [toastVisible, setToastVisible] = useState(false)
   const [pending, setPending] = useState<Pending[]>([])
   const [busy, setBusy] = useState(false)
-  const [offline, setOffline] = useState(false)
+  const [sessionExpired, setSessionExpired] = useState(false)
+  const [queueError, setQueueError] = useState<{ id: string; message: string } | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [createKind, setCreateKind] = useState<'create' | 'initiative'>('initiative')
   const [departmentMenu, setDepartmentMenu] = useState(false)
@@ -131,60 +133,79 @@ export default function Workspace() {
   const [filter, setFilter] = useState('active')
   const [department, setDepartment] = useState('')
   const [now, setNow] = useState(0)
-  const lock = useRef(false)
+  const saveLock = useRef(false)
+  const syncing = useRef(false)
+  const syncAgain = useRef(false)
+  const sending = useRef<string | null>(null)
   const state = useRef<Data | null>(null)
   const pullStart = useRef<{ x: number; y: number } | null>(null)
 
-  const refresh = useCallback(async () => {
-    const response = await fetch('/api/work', { cache: 'no-store' })
-    if (response.status === 401) {
-      state.current = null
-      setData(null)
+  const sync = useCallback(async (afterSave = false) => {
+    if (syncing.current) {
+      if (afterSave) syncAgain.current = true
+      return
+    }
+    syncing.current = true
+    const checkSession = (response: Response) => {
+      if (response.status !== 401) return
+      setSessionExpired(true)
       throw new Error('Сессия закончилась. Войдите снова.')
     }
-    if (!response.ok) throw new Error('Сервер временно недоступен')
-    const next = await response.json() as Data
-    const previous = await readLocal<Data>('snapshot')
-    if (previous && previous.user.id !== next.user.id) await clearLocal()
-    await writeLocal('snapshot', next)
-    state.current = next
-    setData(next)
-    setOffline(false)
-    setNow(Date.now())
-    return next
-  }, [])
-
-  const sync = useCallback(async (showSuccess = false) => {
-    if (lock.current) return
-    lock.current = true
-    setBusy(true)
-    try {
-      const current = await refresh()
-      const queue = await readLocal<Pending[]>('queue') || []
-      while (queue.length) {
-        const operation = queue[0]
-        if (operation.userId !== current.user.id) throw new Error('Очередь другого аккаунта не отправлена')
-        const response = await fetch('/api/work', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(operation) })
-        if (!response.ok) {
-          const result = await response.json().catch(() => ({ error: 'Сервер отклонил действие' })) as { error?: string }
-          throw new Error(`${result.error || 'Сервер отклонил действие'} Действие сохранено в очереди. Проверьте данные и повторите его.`)
-        }
-        queue.shift()
-        setPending(await changeQueue(items => items.filter(item => item.id !== operation.id)))
-      }
-      await refresh()
-      setMessage('Все изменения сохранены')
-      setToastVisible(showSuccess)
-    } catch (error) {
-      setOffline(!navigator.onLine)
-      setMessage(error instanceof TypeError ? 'Нет соединения с сервером. Изменения остаются на устройстве.' : error instanceof Error ? error.message : 'Не удалось выполнить синхронизацию.')
-      if (!navigator.onLine) setMessage('Нет сети. Данные доступны с последней синхронизации, действия сохраняются на устройстве.')
-      setToastVisible(true)
-    } finally {
-      lock.current = false
-      setBusy(false)
+    const fetchSnapshot = async () => {
+      const response = await fetch('/api/work', { cache: 'no-store' })
+      checkSession(response)
+      if (!response.ok) throw new Error('Сервер временно недоступен')
+      return await response.json() as Data
     }
-  }, [refresh])
+    try {
+      do {
+        syncAgain.current = false
+        try {
+          let next = await fetchSnapshot()
+          setSessionExpired(false)
+          const previous = state.current
+          if (previous && previous.user.id !== next.user.id) {
+            await clearLocal()
+            setCreateOpen(false)
+            setSelectedTask(null)
+          }
+          const queue = await readLocal<Pending[]>('queue') || []
+          const accepted = new Set<string>()
+          let rejected: { id: string; message: string } | null = null
+          for (const operation of queue) {
+            if (operation.userId !== next.user.id) break
+            sending.current = operation.id
+            const queued = await readLocal<Pending[]>('queue')
+            if (!queued?.some(item => item.id === operation.id)) continue
+            const response = await fetch('/api/work', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(operation) })
+            checkSession(response)
+            if (!response.ok) {
+              if (response.status < 500) {
+                const result = await response.json().catch(() => ({})) as { error?: string }
+                rejected = { id: operation.id, message: result.error || 'Сервер отклонил действие' }
+              }
+              break
+            }
+            accepted.add(operation.id)
+          }
+          if (accepted.size) {
+            const updated = await fetchSnapshot()
+            if (updated.user.id !== next.user.id) { syncAgain.current = true; continue }
+            next = updated
+          }
+          await writeLocal('snapshot', next)
+          const remaining = accepted.size ? await changeQueue(items => items.filter(item => !accepted.has(item.id))) : await readLocal<Pending[]>('queue') || []
+          state.current = next
+          setData(next)
+          setPending(remaining)
+          setQueueError(rejected)
+          setNow(Date.now())
+        } catch (error) {
+          if (!state.current) setMessage(!navigator.onLine ? 'Нет сети и сохранённых данных.' : error instanceof Error ? error.message : 'Не удалось загрузить данные.')
+        } finally { sending.current = null }
+      } while (syncAgain.current)
+    } finally { syncing.current = false }
+  }, [])
 
   useEffect(() => {
     let mounted = true
@@ -206,10 +227,10 @@ export default function Workspace() {
     }
     void start()
     const timer = setInterval(() => { if (document.visibilityState === 'visible') { setNow(Date.now()); void sync() } }, 15000)
-    const online = () => { void sync(true) }
+    const online = () => { void sync() }
     const focus = () => { if (document.visibilityState === 'visible') void sync() }
     const workerMessage = (event: MessageEvent) => {
-      if (event.data?.type === 'work-refresh') { setTab('Уведомления'); void sync(true) }
+      if (event.data?.type === 'work-refresh') void sync()
     }
     window.addEventListener('online', online)
     window.addEventListener('focus', focus)
@@ -226,10 +247,10 @@ export default function Workspace() {
   }, [sync])
 
   useEffect(() => {
-    if (!toastVisible || pending.length || offline || /не |ошиб|недоступ|укажите|заполните|нужн|сессия/i.test(message)) return
+    if (!toastVisible || /не |ошиб|недоступ|укажите|заполните|нужн|сессия/i.test(message)) return
     const timer = setTimeout(() => setToastVisible(false), 4500)
     return () => clearTimeout(timer)
-  }, [message, offline, pending.length, toastVisible])
+  }, [message, toastVisible])
 
   useEffect(() => {
     if (selectedTask === null && !createOpen) return
@@ -241,8 +262,9 @@ export default function Workspace() {
   }, [createOpen, selectedTask])
 
   async function submit(kind: string, form: FormData, extra: Record<string, unknown> = {}) {
-    if (!state.current || lock.current) return
-    lock.current = true
+    const userId = state.current?.user.id
+    if (userId === undefined || saveLock.current) return
+    saveLock.current = true
     setBusy(true)
     try {
       const fields: Record<string, unknown> = Object.fromEntries(form.entries())
@@ -251,20 +273,20 @@ export default function Workspace() {
       delete fields.action
       if (file instanceof File && file.size) fields.photo = await readPhoto(file)
       const localTask = serverData?.tasks.find(task => task.id === extra.task && task.id < 0)
-      const operation = { ...fields, ...extra, ...(localTask ? { taskOperation: localTask.client_id } : {}), id: crypto.randomUUID(), kind, userId: state.current.user.id } as Pending
+      if (state.current?.user.id !== userId) return
+      const operation = { ...fields, ...extra, ...(localTask ? { taskOperation: localTask.client_id } : {}), id: crypto.randomUUID(), kind, userId } as Pending
       setPending(await changeQueue(queue => [...queue, operation]))
-      setMessage('Действие сохранено на устройстве и ожидает отправки')
-      setToastVisible(true)
+      if (navigator.onLine) void sync(true)
     } catch (error) {
       setMessage(error instanceof DOMException ? 'Не удалось сохранить действие. Проверьте доступное место и разрешения браузера.' : error instanceof Error ? error.message : 'Не удалось сохранить действие на устройстве')
       setToastVisible(true)
-    } finally { lock.current = false; setBusy(false) }
-    if (navigator.onLine) await sync(true)
+    } finally { saveLock.current = false; setBusy(false) }
   }
 
   async function removePending(id: string) {
-    if (lock.current) return
+    if (sending.current === id) return
     setPending(await changeQueue(queue => queue.filter(item => item.id !== id)))
+    setQueueError(error => error?.id === id ? null : error)
     setMessage('Действие удалено из очереди. Можно повторить его с актуальными данными.')
     setToastVisible(true)
   }
@@ -287,14 +309,17 @@ export default function Workspace() {
   }
 
   const send = (kind: string, extra: Record<string, unknown>) => void submit(kind, new FormData(), extra)
-  if (!data) return <div className='section-page'><h1>Рабочая смена</h1><p role='status'>{message}</p><a href='/login'>Войти в аккаунт</a><button onClick={() => void sync(true)}>Повторить загрузку</button></div>
+  if (!data) return <div className='section-page'><h1>Рабочая смена</h1><p role='status'>{message}</p><a href='/login'>Войти в аккаунт</a><button onClick={() => void sync()}>Повторить загрузку</button></div>
   const manager = data.user.manager
   const activeCreateKind = manager ? createKind : 'initiative'
   const names = (id: number) => data.people.find(person => person.id === id)?.name || `Сотрудник №${id}`
-  const overdue = (task: Task) => task.workflow !== 'выполнена' && typeof task.deadline === 'number' && task.deadline < (now || data.generatedAt)
+  const currentTime = now || data.generatedAt
+  const stateOf = (task: Task) => taskState(task, currentTime)
+  const overdue = (task: Task) => stateOf(task) === 'просрочена'
   const shownTasks = data.tasks.filter(task => (!department || task.department_id === Number(department) || data.people.find(person => person.id === task.assigned_to)?.department === Number(department)) && (filter === 'all' || filter === 'mine' && task.claimed && task.assigned_to === data.user.id || filter === 'overdue' && overdue(task) || filter === 'review' && task.workflow === 'на проверке' || filter === 'active' && (task.workflow !== 'выполнена' || pending.some(item => item.task === task.id))))
   const unread = data.notifications.filter(item => !item.read_at).length
-  const selected = selectedTask === null ? null : data.tasks.find(task => task.id === selectedTask)
+  const selected = selectedTask === null ? null : data.tasks.find(task => task.id === selectedTask || task.client_id === selectedTask)
+  const openTask = (id: number) => setSelectedTask(data.tasks.find(task => task.id === id)?.client_id ?? id)
 
   function reminderField(value: number | null = null) {
     return <label>Уведомить заранее<select name='reminder_hours' defaultValue={value ?? 'previous-day'}><option value='previous-day'>Накануне в 12:00 (Москва)</option>{[0, 1, 4, 12, 24, 48, 72, 168, ...(value !== null ? [value] : [])].filter((hours, index, all) => all.indexOf(hours) === index).sort((a, b) => a - b).map(hours => <option key={hours} value={hours}>{hours === 0 ? 'В момент срока' : `За ${hours} ч`}</option>)}</select><small>Повторять каждые 4 часа до завершения задачи.</small></label>
@@ -308,13 +333,13 @@ export default function Workspace() {
   function completeFromSwipe(task: Task) {
     const canComplete = task.claimed && task.assigned_to === data!.user.id && ['в работе', 'проблема'].includes(task.workflow) && !task.require_comment && !task.require_photo
     if (canComplete) send('complete', { task: task.id, version: task.version, action: 'complete' })
-    else setSelectedTask(task.id)
+    else openTask(task.id)
   }
 
   async function refreshByPull() {
     setRefreshing(true)
     haptic()
-    try { await sync(true) }
+    try { await sync() }
     finally { setRefreshing(false); setPull(0) }
   }
 
@@ -338,7 +363,7 @@ export default function Workspace() {
 
   function taskSummary(task: Task) {
     const departmentName = task.department_id ? data!.departments.find(item => item.id === task.department_id)?.name : ''
-    return <SwipeTaskRow key={task.id} task={task} overdue={overdue(task)} meta={`${date(task.deadline)} · ${task.claimed ? names(task.assigned_to) : departmentName || 'Без исполнителя'}`} onOpen={() => setSelectedTask(task.id)} onComplete={() => completeFromSwipe(task)} />
+    return <SwipeTaskRow key={task.client_id ?? task.id} task={task} state={stateOf(task)} meta={`${date(task.deadline)} · ${task.claimed ? names(task.assigned_to) : departmentName || 'Без исполнителя'}`} onOpen={() => openTask(task.id)} onComplete={() => completeFromSwipe(task)} />
   }
 
   function taskCard(task: Task) {
@@ -349,7 +374,7 @@ export default function Workspace() {
     const editable = task.created_by === data!.user.id
     const events = data!.events.filter(event => event.task_id === task.id)
     const photos = events.filter(event => event.has_photo)
-    return <article className='work-task-detail' key={task.id}>
+    return <article className='work-task-detail' key={task.client_id ?? task.id}>
       <div className='work-heading'><div className='work-task-title'><span className='work-task-mark'><CheckCircle2 size={19} /></span><h2 id='task-dialog-title'>{task.title}</h2></div><span className={overdue(task) ? 'work-status urgent' : 'work-status'}>{task.workflow}{overdue(task) ? ' · Просрочена' : ''}</span></div>
       <p className='work-meta'>{task.initiative ? 'Личная инициатива' : `Поручение · ${names(task.created_by)}`}</p>
       <p className='work-description'>{task.description}</p>
@@ -377,14 +402,14 @@ export default function Workspace() {
 
   const requirements = <div className='work-checks'><label><input type='checkbox' name='require_comment' /> Нужен комментарий</label><label><input type='checkbox' name='require_photo' /> Нужна фотография</label><label><input type='checkbox' name='require_review' /> Проверка руководителем</label></div>
 
-  return <div className='section-page work-page' onTouchStart={onPullStart} onTouchMove={onPullMove} onTouchEnd={onPullEnd} onTouchCancel={onPullEnd}>
+  return <div key={data.user.id} className='section-page work-page' onTouchStart={onPullStart} onTouchMove={onPullMove} onTouchEnd={onPullEnd} onTouchCancel={onPullEnd}>
     {(pull > 0 || refreshing) && <div className={refreshing ? 'work-pull refreshing' : 'work-pull'} role='status' style={{ opacity: refreshing ? 1 : Math.min(1, pull / 40), transform: `translateX(-50%) translateY(${refreshing ? 0 : Math.max(-20, pull - 48)}px)` }}><RefreshCw size={15} /><span>{refreshing ? 'Обновляем…' : pull > 52 ? 'Отпустите для обновления' : 'Потяните для обновления'}</span></div>}
-    <header className='work-hero'><div><p className='work-kicker'>Ваше рабочее пространство</p><h1>Работа команды</h1><p>Задачи, ответственность и история — в одном месте.</p></div><div className='work-hero-count'><strong>{data.tasks.filter(task => task.workflow !== 'выполнена').length}</strong><span>открытых</span></div><div className='work-hero-actions'><button className={busy ? 'icon-button work-refresh refreshing' : 'icon-button work-refresh'} disabled={busy} onClick={() => void sync(true)} aria-label='Обновить данные'><RefreshCw size={18} /></button><button className='icon-button' aria-label={`Уведомления${unread ? `: ${unread} непрочитанных` : ''}`} onClick={() => setTab('Уведомления')}><Bell size={20} />{unread > 0 && <span>{unread}</span>}</button></div></header>
+    <header className='work-hero'><div><p className='work-kicker'>Ваше рабочее пространство</p><h1>Работа команды</h1><p>Задачи, ответственность и история — в одном месте.</p></div><div className='work-hero-count'><strong>{data.tasks.filter(task => task.workflow !== 'выполнена').length}</strong><span>открытых</span></div><div className='work-hero-actions'><button className='icon-button work-refresh' onClick={() => void sync()} aria-label='Обновить данные'><RefreshCw size={18} /></button><button className='icon-button' aria-label={`Уведомления${unread ? `: ${unread} непрочитанных` : ''}`} onClick={() => setTab('Уведомления')}><Bell size={20} />{unread > 0 && <span>{unread}</span>}</button></div></header>
     <nav className='work-tabs' aria-label='Разделы работы'>{primaryTabs.map(item => <button aria-pressed={tab === item} className={tab === item ? 'selected' : ''} key={item} onClick={() => setTab(item)}>{item}</button>)}<select aria-label='Другие разделы' className={moreTabs.includes(tab) ? 'selected' : ''} value={moreTabs.includes(tab) ? tab : ''} onChange={event => { if (event.target.value) setTab(event.target.value) }}><option value=''>Ещё</option>{moreTabs.map(item => <option key={item}>{item}</option>)}</select></nav>
     {tab === 'Задачи' && <>
       <div className='work-section-heading'><div><h2>Задачи <span>{shownTasks.length}</span></h2></div><div className='view-switch' aria-label='Вид задач'><button className={view === 'Список' ? 'selected' : ''} aria-pressed={view === 'Список'} onClick={() => setView('Список')}><List size={17} /><span>Список</span></button><button className={view === 'Календарь' ? 'selected' : ''} aria-pressed={view === 'Календарь'} onClick={() => setView('Календарь')}><CalendarDays size={17} /><span>Календарь</span></button></div></div>
       <div className='work-filters'><div className='filter-chips' aria-label='Фильтр задач'>{[{ value: 'active', label: 'Незавершённые' }, { value: 'mine', label: 'Мои' }, { value: 'overdue', label: 'Просроченные' }, { value: 'review', label: 'На проверке' }, { value: 'all', label: 'Все' }].map(item => <button key={item.value} className={filter === item.value ? 'filter-chip selected' : 'filter-chip'} aria-pressed={filter === item.value} onClick={() => setFilter(item.value)}>{item.label}</button>)}</div><div className='department-filter'><button className={department ? 'filter-chip selected' : 'filter-chip'} aria-expanded={departmentMenu} onClick={() => setDepartmentMenu(!departmentMenu)} onContextMenu={event => { event.preventDefault(); haptic(); setDepartmentMenu(true) }}>{department ? data.departments.find(item => item.id === Number(department))?.name : 'Все отделы'}<ChevronDown size={14} /></button>{departmentMenu && <><button className='menu-dismiss' aria-label='Закрыть выбор отдела' onClick={() => setDepartmentMenu(false)} /><div className='filter-menu'><button className={!department ? 'selected' : ''} onClick={() => { setDepartment(''); setDepartmentMenu(false) }}>Все отделы</button>{data.departments.map(item => <button className={department === String(item.id) ? 'selected' : ''} key={item.id} onClick={() => { setDepartment(String(item.id)); setDepartmentMenu(false) }}>{item.name}</button>)}</div></>}</div></div>
-      {view === 'Календарь' ? <TaskCalendar tasks={shownTasks} today={now || data.generatedAt} onSelect={setSelectedTask} /> : data.user.is_superadmin ? [...data.departments, { id: 0, name: 'Без отдела / Личные инициативы', assignable: false }].map(group => {
+      {view === 'Календарь' ? <TaskCalendar tasks={shownTasks} today={currentTime} onSelect={openTask} /> : data.user.is_superadmin ? [...data.departments, { id: 0, name: 'Без отдела / Личные инициативы', assignable: false }].map(group => {
         const tasks = shownTasks.filter(task => (task.initiative ? 0 : task.department_id || data.people.find(person => person.id === task.assigned_to)?.department || 0) === group.id)
         return tasks.length ? <section className='work-task-group' key={group.id}><h2>{group.name}<span>{tasks.length}</span></h2><div className='work-task-list'>{tasks.map(taskSummary)}</div></section> : null
       }) : <div className='work-task-list'>{shownTasks.map(taskSummary)}</div>}{!shownTasks.length && <div className='work-empty'><CheckCircle2 size={28} /><h3>Здесь пока спокойно</h3><p>Задач по выбранному фильтру нет.</p><button onClick={openCreate}><Plus size={17} />Создать задачу</button></div>}
@@ -392,7 +417,7 @@ export default function Workspace() {
     {tab === 'Задачи' && shownTasks.length > 0 && <button className='work-fab' onClick={openCreate} aria-label='Создать задачу'><Plus size={23} /><span>Новая задача</span></button>}
     {tab === 'Смены' && <>
       {manager && <details className='content-card work-create'><summary><Plus size={17} />Запланировать смену</summary><form className='work-form' action={form => submit('shift', form)}><fieldset disabled={busy}><label>Название<input name='title' required maxLength={200} placeholder='Утренняя смена' /></label><label>Ответственный<select name='employee' required><option value=''>Выберите</option>{data.people.filter(person => person.assignable).map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><label>Начало (Москва)<input name='start' type='datetime-local' required /></label><label>Окончание (Москва)<input name='end' type='datetime-local' required /></label><button>Создать смену</button></fieldset></form></details>}
-      <div className='work-card-grid'>{data.shifts.map(shift => <article key={shift.id} className='content-card'><h2>{shift.title}</h2><span className='work-status'>{shift.closed_at ? 'Закрыта' : 'Открыта'}</span><p>{date(shift.starts_at)} — {date(shift.ends_at)}</p><p>Ответственный: {names(shift.owner_id)}</p>{data.tasks.filter(task => task.shift_id === shift.id).map(task => <button className='secondary work-linked-task' key={task.id} onClick={() => setSelectedTask(task.id)}>{task.title}<ChevronRight size={15} /></button>)}{!shift.closed_at && (data.user.is_superadmin || shift.owner_id === data.user.id || shift.created_by === data.user.id) && <button disabled={busy} onClick={() => send('closeShift', { shift: shift.id })}>Закрыть смену</button>}</article>)}</div>
+      <div className='work-card-grid'>{data.shifts.map(shift => <article key={shift.id} className='content-card'><h2>{shift.title}</h2><span className='work-status'>{shift.closed_at ? 'Закрыта' : 'Открыта'}</span><p>{date(shift.starts_at)} — {date(shift.ends_at)}</p><p>Ответственный: {names(shift.owner_id)}</p>{data.tasks.filter(task => task.shift_id === shift.id).map(task => <button className='secondary work-linked-task' key={task.client_id ?? task.id} onClick={() => openTask(task.id)}>{task.title}<ChevronRight size={15} /></button>)}{!shift.closed_at && (data.user.is_superadmin || shift.owner_id === data.user.id || shift.created_by === data.user.id) && <button disabled={busy} onClick={() => send('closeShift', { shift: shift.id })}>Закрыть смену</button>}</article>)}</div>
       {!data.shifts.length && <p>Смены ещё не запланированы.</p>}
       {manager && <details className='content-card work-create'><summary><Plus size={17} />Ежедневный чек-лист</summary><form className='work-form' action={form => submit('template', form)}><fieldset disabled={busy}><RecipientFields people={data.people} departments={data.departments} /><label>Название процедуры<input name='title' required placeholder='Открытие зала / Подготовка кухни / Уборка / Закрытие' maxLength={200} /></label><label>Пункты, каждый с новой строки<textarea name='items' required rows={5} maxLength={4000} placeholder={'Проверить чистоту\nПодготовить рабочие места\nПроверить оборудование'} /></label><label>Ежедневный срок (Москва)<input name='time' type='time' required /></label><label><input type='checkbox' name='require_review' /> Проверка руководителем</label><button>Включить ежедневное повторение</button></fieldset></form></details>}
       {data.templates.map(template => <article className='content-card' key={template.id}><h2>{template.title}</h2><p>Каждый день до {template.time} (Москва) · {template.active ? 'Включён' : 'Приостановлен'}</p><p className='work-description'>{template.items}</p><button disabled={busy} className='secondary' onClick={() => send('toggleTemplate', { template: template.id })}>{template.active ? 'Приостановить' : 'Возобновить'}</button></article>)}
@@ -408,7 +433,8 @@ export default function Workspace() {
     })}</div>{!data.departments.length && <p>Отдел не назначен. Обратитесь к администратору.</p>}</>}
     {tab === 'История' && <><div className='work-section-heading'><div><h2>Журнал изменений</h2></div></div><div className='work-activity'>{data.activity.map(event => <article key={event.id}><span>{actionLabels[event.kind] || 'Изменение срока'}</span><p>{event.name}</p><small>{date(event.created_at)}</small></article>)}</div>{!data.activity.length && <p>Изменений пока нет.</p>}</>}
     {tab === 'Уведомления' && <><div className='work-section-heading'><div><h2>Уведомления</h2></div><button className='secondary' disabled={busy} onClick={() => void enablePush()}>Включить push</button></div><div className='notification-list'>{data.notifications.filter(item => !hiddenNotifications.includes(item.id)).map(item => <SwipeNotification key={item.id} id={item.id} message={item.message} createdAt={date(item.created_at)} read={Boolean(item.read_at)} onRead={() => send('read', { notification: item.id })} onHide={id => setHiddenNotifications(items => [...items, id])} />)}</div>{(!data.notifications.length || data.notifications.every(item => hiddenNotifications.includes(item.id))) && <div className='notification-empty'><Bell size={26} /><span>Здесь пока спокойно</span></div>}</>}
-    {pending.length > 0 && <section className='work-bottom' aria-label='Очередь синхронизации'><details id='sync-queue' className='content-card work-queue'><summary>Очередь действий <span>{pending.length}</span></summary>{pending.map(operation => <div key={operation.id} className='work-heading'><span>{actionLabels[operation.kind] || 'Действие'}{operation.task ? ` · задача №${operation.task}` : ''}</span><button disabled={busy} className='secondary' onClick={() => void removePending(operation.id)}>Удалить</button></div>)}</details></section>}
+    {sessionExpired && <p className='form-error'>Сессия закончилась. <a href='/login'>Войти снова</a></p>}
+    {pending.length > 0 && <section className='work-bottom' aria-label='Очередь синхронизации'><details id='sync-queue' className='content-card work-queue'><summary>{queueError ? 'Требуется проверка очереди' : 'Очередь действий'} <span>{pending.length}</span></summary>{pending.map(operation => <div key={operation.id} className='work-heading'><div><span>{actionLabels[operation.kind] || 'Действие'}{operation.task ? ` · задача №${operation.task}` : ''}</span>{queueError?.id === operation.id && <p className='form-error'>{queueError.message}. Действие сохранено в очереди.</p>}</div><button disabled={busy} className='secondary' onClick={() => void removePending(operation.id)}>Удалить</button></div>)}</details></section>}
     {createOpen && <div className='task-dialog-backdrop' onMouseDown={event => { if (event.target === event.currentTarget) setCreateOpen(false) }}>
       <section className='task-dialog create-dialog' role='dialog' aria-modal='true' aria-labelledby='create-dialog-title'>
         <span className='sheet-handle' aria-hidden='true' /><button className='task-dialog-close icon-button' aria-label='Закрыть создание задачи' onClick={() => setCreateOpen(false)}><X size={21} /></button>
@@ -428,6 +454,6 @@ export default function Workspace() {
       </section>
     </div>}
     {selected && <div className='task-dialog-backdrop' onMouseDown={event => { if (event.target === event.currentTarget) setSelectedTask(null) }}><section className='task-dialog' role='dialog' aria-modal='true' aria-labelledby='task-dialog-title'><span className='sheet-handle' aria-hidden='true' /><button className='task-dialog-close icon-button' aria-label='Закрыть задачу' onClick={() => setSelectedTask(null)}><X size={21} /></button>{taskCard(selected)}</section></div>}
-    {toastVisible && <div className='work-toast' role={offline || /не |ошиб|недоступ|укажите|заполните|нужн|сессия/i.test(message) ? 'alert' : 'status'}><span>{message}</span>{pending.length > 0 && <button className='secondary' onClick={() => { document.getElementById('sync-queue')?.scrollIntoView({ behavior: 'smooth' }); setToastVisible(false) }}>Очередь</button>}<button className='icon-button' aria-label='Закрыть сообщение' onClick={() => setToastVisible(false)}><X size={17} /></button></div>}
+    {toastVisible && <div className='work-toast' role={/не |ошиб|недоступ|укажите|заполните|нужн|сессия/i.test(message) ? 'alert' : 'status'}><span>{message}</span>{pending.length > 0 && <button className='secondary' onClick={() => { document.getElementById('sync-queue')?.scrollIntoView({ behavior: 'smooth' }); setToastVisible(false) }}>Очередь</button>}<button className='icon-button' aria-label='Закрыть сообщение' onClick={() => setToastVisible(false)}><X size={17} /></button></div>}
   </div>
 }

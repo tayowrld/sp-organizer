@@ -146,9 +146,12 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .task-content h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; line-height: 1.45; letter-spacing: -.25px; }
 .task-content p, .task-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; color: var(--muted-foreground); font-size: 11px; }
 .status-dot { display: inline-flex; align-items: center; gap: 7px; }
-.status-dot::before { width: 6px; height: 6px; border-radius: 50%; background: var(--success); content: ''; }
+.status-dot::before { width: 6px; height: 6px; border-radius: 50%; background: var(--task-state-color); content: ''; }
 .urgent { color: var(--danger) !important; }
-.status-dot.urgent::before { background: var(--danger); }
+[data-task-state='новая'] { --task-state-color: #fff; }
+[data-task-state='в работе'] { --task-state-color: #f2ce68; }
+[data-task-state='просрочена'] { --task-state-color: var(--danger); }
+[data-task-state='выполнена'] { --task-state-color: var(--success); }
 .mini-avatar { display: inline-grid; place-items: center; flex: 0 0 auto; width: 32px; height: 32px; border-radius: 50%; background: var(--surface-soft); color: var(--muted-foreground); font-size: 11px; }
 .priority-label { padding-left: 12px; box-shadow: inset 1px 0 var(--border); }
 .task-arrow { flex-shrink: 0; color: var(--muted-foreground); }
@@ -236,8 +239,7 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .work-summary-meta { overflow: hidden; color: var(--muted-foreground); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .work-summary-description { overflow: hidden; color: var(--muted-foreground); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .work-row-status { display: flex; align-items: center; gap: 7px; color: var(--muted-foreground); font-size: 10px; white-space: nowrap; }
-.work-row-status i { width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
-.work-row-status.urgent i { background: var(--danger); }
+.work-row-status i { width: 7px; height: 7px; border-radius: 50%; background: var(--task-state-color); }
 .work-empty { display: flex; flex-direction: column; align-items: center; padding: 56px 24px; border: 0; border-radius: var(--radius-l); background: var(--surface); color: var(--muted-foreground); text-align: center; }
 .work-empty > svg { box-sizing: content-box; margin-bottom: 16px; padding: 16px; border-radius: var(--radius-m); background: #9bc8aa10; color: var(--success); }
 .work-empty h3 { color: var(--foreground); font-size: 19px; font-weight: 650; }
@@ -372,10 +374,10 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .calendar-day time { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; margin-bottom: 6px; font-size: 11px; }
 .calendar-day time[aria-current='date'] { border-radius: 50%; background: var(--accent); color: var(--accent-foreground); }
 .calendar-day-tasks { display: grid; gap: 4px; }
-.work-page .calendar-task { display: block; width: 100%; min-width: 0; min-height: 36px; margin: 0; padding: 6px 8px; overflow: hidden; border: 0; border-radius: var(--radius-s); background: var(--surface-soft); color: var(--foreground); font-size: 10px; line-height: 1.4; text-align: left; }
+.work-page .calendar-task { display: block; width: 100%; min-width: 0; min-height: 36px; margin: 0; padding: 6px 8px; overflow: hidden; border: 0; border-radius: var(--radius-s); background: color-mix(in srgb, var(--task-state-color) 14%, var(--surface-soft)); box-shadow: inset 2px 0 var(--task-state-color); color: var(--foreground); font-size: 10px; line-height: 1.4; text-align: left; }
 .calendar-task span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .calendar-task small { color: var(--muted-foreground); font-size: 9px; }
-.calendar-task.done span { opacity: .55; text-decoration: line-through; }
+.calendar-task[data-task-state='выполнена'] span { opacity: .55; text-decoration: line-through; }
 .calendar-hint { padding: 12px 20px; color: var(--muted-foreground); font-size: 10px; }
 
 .employee-card { display: flex; flex-direction: column; gap: 24px; min-height: 220px; padding: 24px !important; border: 0 !important; border-radius: var(--radius-l) !important; background: var(--surface) !important; transition: background-color .22s var(--smooth), transform .26s var(--spring) !important; }

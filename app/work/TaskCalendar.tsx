@@ -3,6 +3,7 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 import type { Task } from '../operations'
+import { taskState } from './task-state'
 
 const dayKey = (value: number) => new Date(value + 10800000).toISOString().slice(0, 10)
 
@@ -19,7 +20,11 @@ export default function TaskCalendar({ tasks, today, onSelect }: { tasks: Task[]
         const day = new Date(start + index * 86400000)
         const key = day.toISOString().slice(0, 10)
         const items = tasks.filter(task => typeof task.deadline === 'number' && Number.isFinite(task.deadline) && dayKey(task.deadline) === key)
-        return <div key={key} className={`calendar-day ${day.getUTCMonth() !== first.getUTCMonth() ? 'outside' : ''} ${items.length ? 'has-tasks' : ''}`}><time dateTime={key} aria-current={key === dayKey(today) ? 'date' : undefined}>{day.getUTCDate()}</time><div className='calendar-day-tasks'>{items.map(task => <button key={task.id} title={`${task.title}, ${new Date(Number(task.deadline)).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' })}`} className={`calendar-task ${task.workflow === 'выполнена' ? 'done' : ''}`} onClick={() => onSelect(task.id)}><span>{task.title}</span><small>{new Date(Number(task.deadline)).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' })}</small></button>)}</div></div>
+        return <div key={key} className={`calendar-day ${day.getUTCMonth() !== first.getUTCMonth() ? 'outside' : ''} ${items.length ? 'has-tasks' : ''}`}><time dateTime={key} aria-current={key === dayKey(today) ? 'date' : undefined}>{day.getUTCDate()}</time><div className='calendar-day-tasks'>{items.map(task => {
+          const state = taskState(task, today)
+          const time = new Date(Number(task.deadline)).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' })
+          return <button key={task.id} title={`${task.title}, ${time} · ${state === 'просрочена' ? state : task.workflow}`} className='calendar-task' data-task-state={state} onClick={() => onSelect(task.id)}><span>{task.title}</span><small>{time}</small></button>
+        })}</div></div>
       })}
     </div>
     <p className='calendar-hint'>Нажмите на задачу, чтобы открыть подробности и историю.</p>

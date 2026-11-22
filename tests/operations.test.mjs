@@ -11,7 +11,7 @@ import Database from 'better-sqlite3'
 
 const directory = mkdtempSync(join(tmpdir(), 'sp-planner-test-'))
 process.env.DATA_DIR = join(directory, 'data')
-let db, applyOperation, snapshot, runRecurring, isOverdue, getPerson
+let db, applyOperation, snapshot, runRecurring, isOverdue, getPerson, taskState
 let manager, employee, colleague, stranger, department
 const op = (actor, kind, input = {}) => applyOperation(actor, { id: randomUUID(), kind, ...input })
 const task = id => db.prepare('SELECT * FROM tasks WHERE id = ?').get(id)
@@ -21,7 +21,7 @@ function create(extra = {}) {
 }
 function change(actor, kind, id, extra = {}) { op(actor, kind, { task: id, version: task(id).version, ...extra }) }
 before(() => {
-  const program = ts.createProgram(['app/operations/index.ts', 'app/work/projection.ts'], { outDir: join(directory, 'compiled'), module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true, skipLibCheck: true, strict: true })
+  const program = ts.createProgram(['app/operations/index.ts', 'app/work/projection.ts', 'app/work/task-state.ts'], { outDir: join(directory, 'compiled'), module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true, skipLibCheck: true, strict: true })
   assert.equal(ts.getPreEmitDiagnostics(program).length, 0)
   program.emit()
   symlinkSync(resolve('node_modules'), join(directory, 'node_modules'))
@@ -31,6 +31,7 @@ before(() => {
   snapshot = operations.snapshot
   runRecurring = operations.runRecurring
   isOverdue = operations.isOverdue
+  taskState = require(join(directory, 'compiled/work/task-state.js')).taskState
   getPerson = require(join(directory, 'compiled/people/index.js')).getPerson
   department = Number(db.prepare("INSERT INTO departments (name) VALUES ('Зал')").run().lastInsertRowid)
   function person(name, parent, admin = 0, dept = null) {
@@ -43,6 +44,20 @@ before(() => {
   stranger = person('Чужой', null)
 })
 after(() => { db?.close(); rmSync(directory, { recursive: true, force: true }) })
+
+test('цветовой статус задачи учитывает срок и завершение', () => {
+  const now = 1000
+  for (const [workflow, deadline, expected] of [
+    ['новая', 1000, 'новая'],
+    ['в работе', 1001, 'в работе'],
+    ['на проверке', 1001, 'в работе'],
+    ['проблема', 1001, 'в работе'],
+    ['новая', 999, 'просрочена'],
+    ['в работе', 999, 'просрочена'],
+    ['выполнена', 999, 'выполнена'],
+    ['новая', 'уточнить', 'новая'],
+  ]) assert.equal(taskState({ workflow, deadline }, now), expected, `${workflow}, ${deadline}`)
+})
 
 test('жизненный цикл требует подтверждений и отдельного проверяющего', () => {
   const item = create({ require_comment: true, require_photo: true, require_review: true })
