@@ -36,7 +36,7 @@ export default function LoginPage() {
         onSubmit={handleSubmit}
         className='w-full max-w-sm rounded-2xl border border-border bg-card p-8 shadow-sm transition-all duration-300 hover:shadow-lg hover:shadow-muted/10'
       >
-        <p className='login-eyebrow'>СП / ОРГАНИЗАТОР</p><h1 className='mb-3 text-3xl font-extrabold tracking-tight'>Вход в систему</h1><p className='mb-8 text-sm text-muted-foreground'>Рады вас видеть. Введите почту и пароль.</p>
+        <h1 className='mb-3 text-3xl font-extrabold tracking-tight'>Вход</h1>
         <div className='flex flex-col gap-5'>
           <div className='flex flex-col gap-1.5'>
             <label htmlFor='email' className='text-sm font-medium text-muted-foreground'>Электронная почта</label>
@@ -48,7 +48,6 @@ export default function LoginPage() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className='rounded-lg border border-border bg-background px-3 py-2.5 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/50 focus:border-muted-foreground/30 focus:ring-1 focus:ring-ring'
-              placeholder='Ваша электронная почта'
             />
           </div>
           <div className='flex flex-col gap-1.5'>
@@ -61,10 +60,9 @@ export default function LoginPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className='rounded-lg border border-border bg-background px-3 py-2.5 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/50 focus:border-muted-foreground/30 focus:ring-1 focus:ring-ring'
-              placeholder='••••••••'
             />
           </div>
-          {error && <div className='rounded-lg bg-muted px-3 py-2 text-sm text-[#f19a91]'>{error}</div>}
+          {error && <div role='alert' className='rounded-lg bg-muted px-3 py-2 text-sm text-[#f19a91]'>{error}</div>}
           <button
             type='submit'
             disabled={pending}

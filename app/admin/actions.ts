@@ -4,7 +4,8 @@ import { revalidatePath } from 'next/cache'
 import { getUser } from '../auth/actions'
 import { hashPassword } from '../auth/lib'
 import db from '../db'
-import { notify } from '../operations'
+import { randomUUID } from 'node:crypto'
+import { applyOperation, notify, WorkError } from '../operations'
 import { canManagePerson, getPerson, validManager } from '../people'
 
 export async function savePerson(_state: { error: string; success: string }, data: FormData) {
@@ -73,4 +74,19 @@ export async function createDepartment(_state: { error: string; success: string 
   }
   revalidatePath('/', 'layout')
   return { error: '', success: 'Отдел создан. Его можно назначить администратору.' }
+}
+
+export async function saveDepartmentSetting(_state: { error: string; success: string }, data: FormData) {
+  const actor = await getUser()
+  if (!actor?.is_superadmin) return { error: 'Недостаточно прав для изменения настроек отдела.', success: '' }
+  const kind = data.get('kind')
+  if (kind !== 'departmentPublishing' && kind !== 'departmentDelegation') return { error: 'Неизвестная настройка отдела.', success: '' }
+  const enabled = data.get('enabled') === '1'
+  try {
+    applyOperation(actor, { id: randomUUID(), kind, department: data.get('department'), enabled })
+  } catch (error) {
+    return { error: error instanceof WorkError ? error.message : 'Не удалось сохранить право отдела.', success: '' }
+  }
+  revalidatePath('/admin')
+  return { error: '', success: enabled ? 'Настройка включена.' : 'Настройка выключена.' }
 }

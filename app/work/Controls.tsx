@@ -1,8 +1,9 @@
 'use client'
 
-import { ImagePlus, X } from 'lucide-react'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { ImagePlus, Plus, X } from 'lucide-react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { Task } from '../operations'
+import { assignableEmployee } from './links'
 
 type Person = { id: number; name: string; assignable: boolean; department: number | null }
 type Department = { id: number; name: string; assignable: boolean }
@@ -25,12 +26,12 @@ export function PhotoField({ required = false }: { required?: boolean }) {
       if (problem) input.reportValidity()
       setFile(problem ? null : selected)
     }} />
-    <small id={`${id}-hint`}>Сделайте фото с камеры, до 20 МБ. Перед отправкой изображение уменьшается.</small>
+    <small id={`${id}-hint`}>Снимок с камеры, до 20 МБ</small>
     {error && <p className='form-error' role='alert'>{error}</p>}
   </div>
 }
 
-export function RecipientFields({ people, departments }: { people: Person[]; departments: Department[] }) {
+export function RecipientFields({ people, departments, employee = null }: { people: Person[]; departments: Department[]; employee?: number | null }) {
   const [target, setTarget] = useState<'employee' | 'department'>('employee')
   const [department, setDepartment] = useState('')
   const assignable = people.filter(person => person.assignable && (target === 'employee' || !department || person.department === Number(department)))
@@ -40,8 +41,37 @@ export function RecipientFields({ people, departments }: { people: Person[]; dep
       <button type='button' className={target === 'department' ? 'selected' : ''} aria-pressed={target === 'department'} onClick={() => setTarget('department')}>Отделу</button>
     </div>
     {target === 'department' && <label>Отдел<select name='department' required value={department} onChange={event => setDepartment(event.target.value)}><option value=''>Выберите отдел</option>{departments.filter(item => item.assignable).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
-    <label>{target === 'department' ? 'Ответственный в отделе' : 'Сотрудник'}<select name='employee' required={target === 'employee'} defaultValue='' key={`${target}-${department}`}><option value=''>{target === 'department' ? 'Ответственный примет задачу сам' : 'Выберите сотрудника'}</option>{assignable.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select>{target === 'department' && <small>Можно назначить конкретного человека — задача останется задачей отдела.</small>}</label>
+    <label>{target === 'department' ? 'Ответственный в отделе' : 'Сотрудник'}<select name='employee' required={target === 'employee'} defaultValue={target === 'employee' ? assignableEmployee(assignable, employee)?.id ?? '' : ''} key={`${target}-${department}`}><option value=''>{target === 'department' ? 'Ответственный примет задачу сам' : 'Выберите сотрудника'}</option>{assignable.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select>{target === 'department' && <small>Можно назначить конкретного человека — задача останется задачей отдела.</small>}</label>
   </div>
+}
+
+export function ChecklistFields({ initial = [''] }: { initial?: string[] }) {
+  const [rows, setRows] = useState(() => initial.map((_, index) => index))
+  const nextId = useRef(initial.length)
+  const focusRow = useRef<number | null>(null)
+  return <div className='checklist-fields create-full'>
+    <strong>Пункты чек-листа</strong>
+    {rows.map((id, index) => <div className='checklist-field' key={id}>
+      <input name='checklist_item' defaultValue={initial[id] ?? ''} aria-label={`Пункт ${index + 1}`} placeholder={`Пункт ${index + 1}`} maxLength={4000} pattern={String.raw`.*\S.*`} title='Введите текст пункта' required ref={input => {
+        if (input && focusRow.current === id) { input.focus(); focusRow.current = null }
+      }} />
+      <button type='button' className='icon-button' aria-label={`Удалить пункт ${index + 1}`} disabled={rows.length === 1} onClick={() => setRows(rows.filter(row => row !== id))}><X size={17} /></button>
+    </div>)}
+    <button type='button' className='secondary' disabled={rows.length >= 30} onClick={() => {
+      const id = nextId.current++
+      focusRow.current = id
+      setRows([...rows, id])
+    }}><Plus size={16} /> Добавить пункт</button>
+  </div>
+}
+
+export function ChecklistProgress({ items }: { items: NonNullable<Task['checklist']> }) {
+  const done = items.filter(item => item.checked).length
+  const percent = items.length ? Math.round(done / items.length * 100) : 0
+  return <span className='checklist-progress' role='progressbar' aria-label='Выполнение чек-листа' aria-valuenow={percent} aria-valuetext={`${done} из ${items.length}, ${percent}%`}>
+    <span className='checklist-progress-track'><span className='checklist-progress-fill' style={{ width: `${percent}%` }} /></span>
+    <span className='checklist-progress-count'>{done}/{items.length}</span>
+  </span>
 }
 
 export function ResultForm({ task, owner, reviewer, busy, onSubmit }: { task: Task; owner: boolean; reviewer: boolean; busy: boolean; onSubmit: (kind: string, form: FormData, extra: Record<string, unknown>) => Promise<void> }) {
@@ -66,7 +96,7 @@ export function ResultForm({ task, owner, reviewer, busy, onSubmit }: { task: Ta
     <div onChange={event => { const input = (event.target as HTMLElement).closest('input[name=photo]') as HTMLInputElement | null; setPhoto(input?.files?.[0] || null); setError('') }}><PhotoField required={complete && Boolean(task.require_photo) && !photo} /></div>
     {error && <p className='form-error' role='alert'>{error}</p>}
     <div className='work-actions'>
-      {owner && ['в работе', 'проблема'].includes(task.workflow) ? <button name='action' value='complete' disabled={busy} onClick={() => setAction('complete')}>Завершить задачу</button> : null}
+      {owner && ['в работе', 'проблема'].includes(task.workflow) ? <button name='action' value='complete' disabled={busy || task.checklist?.some(item => !item.checked)} onClick={() => setAction('complete')}>Завершить задачу</button> : null}
       {owner && ['новая', 'в работе', 'проблема'].includes(task.workflow) ? <button name='action' value='problem' className='secondary' disabled={busy} onClick={() => setAction('problem')}>Сообщить о проблеме</button> : null}
       {reviewer && task.workflow === 'на проверке' ? <><button name='action' value='approve' disabled={busy} onClick={() => setAction('approve')}>Подтвердить результат</button><button name='action' value='reject' className='secondary' disabled={busy} onClick={() => setAction('reject')}>Вернуть на доработку</button></> : null}
     </div>

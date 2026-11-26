@@ -1,28 +1,46 @@
 'use client'
 
-import { ArrowRight, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, History, ImagePlus, List, Plus, RefreshCw, X } from 'lucide-react'
+import { ArrowRight, Bell, BellRing, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, History, ImagePlus, List, Pencil, Plus, RefreshCw, Trash2, Users, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type TouchEvent as ReactTouchEvent } from 'react'
 import { clearLocal, readLocal, writeLocal, changeQueue, type Pending } from './storage'
 import TaskCalendar from './TaskCalendar'
 import { projectTasks } from './projection'
 import { taskState } from './task-state'
-import { PhotoField, RecipientFields, ResultForm } from './Controls'
+import { ChecklistFields, ChecklistProgress, PhotoField, RecipientFields, ResultForm } from './Controls'
 import { readPhoto } from './photo'
+import { assignableEmployee, taskLinkIntent } from './links'
 import type { snapshot, Task } from '../operations'
 
-type Data = Omit<ReturnType<typeof snapshot>, 'events' | 'notices' | 'acknowledgements' | 'shifts' | 'templates' | 'handovers' | 'notifications'> & {
+type Data = Omit<ReturnType<typeof snapshot>, 'events' | 'acknowledgements' | 'shifts' | 'templates' | 'handovers' | 'notifications'> & {
   events: { id: number; task_id: number; name: string; action: string; comment: string; has_photo: number; created_at: number }[]
-  notices: { id: number; title: string; content: string; category: string; acknowledged: number; read_count: number }[]
   acknowledgements: { update_id: number; name: string }[]
   shifts: { id: number; title: string; starts_at: number; ends_at: number; owner_id: number; created_by: number; closed_at: number | null }[]
-  templates: { id: number; title: string; items: string; time: string; active: number }[]
+  templates: { id: number; title: string; items: string[] | string; time: string; active: number; require_review: number; version: number }[]
   handovers: { id: number; task_id: number; from_id: number; to_id: number; from_name: string; to_name: string; note: string; accepted_at: number | null }[]
   notifications: { id: number; message: string; created_at: number; read_at: number | null }[]
 }
 const date = (value: number | string) => typeof value === 'number' ? new Date(value).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', dateStyle: 'short', timeStyle: 'short' }) : value
-const primaryTabs = ['Задачи', 'Смены', 'Объявления', 'Уведомления']
+const primaryTabs = ['Задачи', 'Смены', 'Объявления']
 const moreTabs = ['Передача', 'Отделы', 'История']
-const actionLabels: Record<string, string> = { superadmin: 'Изменить права главного администратора', initiative: 'Создать инициативу', edit: 'Изменить задачу', delete: 'Удалить задачу', requestDelete: 'Попросить удалить', denyDelete: 'Отклонить удаление', reschedule: 'Изменить срок', accept: 'Принять', complete: 'Завершить', problem: 'Проблема', approve: 'Подтвердить', reject: 'Вернуть', takeover: 'Принять передачу', handover: 'Передать', create: 'Создать задачу', ack: 'Ознакомлен', publish: 'Опубликовать', template: 'Создать чек-лист', shift: 'Создать смену', closeShift: 'Закрыть смену', cancelHandover: 'Отменить передачу', toggleTemplate: 'Изменить расписание', read: 'Прочитать' }
+const actionLabels: Record<string, string> = { superadmin: 'Изменить права главного администратора', initiative: 'Создать инициативу', edit: 'Изменить задачу', delete: 'Удалить задачу', requestDelete: 'Попросить удалить', denyDelete: 'Отклонить удаление', reschedule: 'Изменить срок', accept: 'Принять', complete: 'Завершить', checkItem: 'Отметить пункт чек-листа', problem: 'Проблема', approve: 'Подтвердить', reject: 'Вернуть', takeover: 'Принять передачу', handover: 'Передать', delegate: 'Передать без подтверждения', create: 'Создать задачу', ack: 'Ознакомлен', publish: 'Опубликовать', departmentPublishing: 'Изменить право публикации отдела', editNotice: 'Редактировать объявление', template: 'Создать чек-лист', editTemplate: 'Изменить чек-лист', deleteTemplate: 'Удалить чек-лист', deleteNotice: 'Удалить объявление', shift: 'Создать смену', closeShift: 'Закрыть смену', cancelHandover: 'Отменить передачу', toggleTemplate: 'Изменить расписание', read: 'Прочитать' }
+
+function NoticeFields({ notice }: { notice?: Data['notices'][number] }) {
+  return <>
+    <label>Заголовок<input name='title' required maxLength={200} defaultValue={notice?.title} /></label>
+    <label>Сообщение<textarea name='content' required maxLength={4000} defaultValue={notice?.content} /></label>
+    <label>Категория<select name='category' defaultValue={notice?.category}><option>объявление</option><option>срочное</option><option>инструкция</option></select></label>
+  </>
+}
+
+function NoticeAudience({ departments }: { departments: Data['noticeDepartments'] }) {
+  const [specific, setSpecific] = useState(false)
+  return <>
+    <label>Кому отправить<select name='audience' value={specific ? 'departments' : 'all'} onChange={event => setSpecific(event.target.value === 'departments')}>
+      <option value='all'>Всем сотрудникам</option><option value='departments' disabled={!departments.length}>Выбранным отделам</option>
+    </select></label>
+    {specific && <fieldset className='work-checks'><legend>Выберите один или несколько отделов</legend>{departments.map(department => <label key={department.id}><input type='checkbox' name='notice_department' value={department.id} /> {department.name}</label>)}</fieldset>}
+  </>
+}
 
 function haptic() {
   if ('vibrate' in navigator) navigator.vibrate(12)
@@ -30,20 +48,22 @@ function haptic() {
 
 function SwipeTaskRow({ task, meta, state, onOpen, onComplete }: { task: Task; meta: string; state: ReturnType<typeof taskState>; onOpen: () => void; onComplete: () => void }) {
   const [offset, setOffset] = useState(0)
-  const start = useRef({ x: 0, y: 0 })
+  const start = useRef<{ id: number; x: number; y: number } | null>(null)
   const dragging = useRef(false)
   const suppressClick = useRef(false)
 
   function onPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
-    if (event.pointerType === 'mouse' && event.button !== 0) return
-    start.current = { x: event.clientX, y: event.clientY }
-    dragging.current = false
     suppressClick.current = false
+    if (event.pointerType !== 'touch' || !event.isPrimary) return
+    start.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
+    dragging.current = false
   }
 
   function onPointerMove(event: ReactPointerEvent<HTMLButtonElement>) {
-    const x = event.clientX - start.current.x
-    const y = event.clientY - start.current.y
+    const touch = start.current
+    if (event.pointerType !== 'touch' || touch?.id !== event.pointerId) return
+    const x = event.clientX - touch.x
+    const y = event.clientY - touch.y
     if (!dragging.current) {
       if (Math.abs(x) < 8 || Math.abs(y) > Math.abs(x)) return
       dragging.current = true
@@ -53,8 +73,11 @@ function SwipeTaskRow({ task, meta, state, onOpen, onComplete }: { task: Task; m
   }
 
   function onPointerUp(event: ReactPointerEvent<HTMLButtonElement>) {
+    const touch = start.current
+    if (event.pointerType !== 'touch' || touch?.id !== event.pointerId) return
+    start.current = null
     if (!dragging.current) return
-    const distance = event.clientX - start.current.x
+    const distance = event.clientX - touch.x
     dragging.current = false
     suppressClick.current = true
     if (distance > 84) {
@@ -66,11 +89,11 @@ function SwipeTaskRow({ task, meta, state, onOpen, onComplete }: { task: Task; m
   }
 
   return <div className='work-task-swipe'>
-    <div className='swipe-complete' aria-hidden='true'><Check size={20} />Готово</div>
+    <div className='swipe-complete' aria-hidden='true'><Check size={20} />{task.checklist?.some(item => !item.checked) ? 'Пункты' : 'Готово'}</div>
     <div className='swipe-more'><button type='button' tabIndex={offset < 0 ? 0 : -1} onClick={() => { setOffset(0); onOpen() }}>Подробнее<ArrowRight size={16} /></button></div>
-    <button className='work-task-summary' style={{ transform: `translate3d(${offset}px, 0, 0)` }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { dragging.current = false; setOffset(0) }} onClick={() => { if (suppressClick.current) { suppressClick.current = false; return } if (offset) setOffset(0); else onOpen() }}>
+    <button className='work-task-summary' style={{ transform: `translate3d(${offset}px, 0, 0)` }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={event => { if (start.current?.id !== event.pointerId) return; start.current = null; dragging.current = false; setOffset(0) }} onClick={event => { if (event.detail && suppressClick.current) { suppressClick.current = false; return } setOffset(0); onOpen() }}>
       <span className={task.workflow === 'выполнена' ? 'task-check completed' : 'task-check'} aria-hidden='true'>{task.workflow === 'выполнена' && <Check size={14} />}</span>
-      <span className='work-summary-content'><span className='work-summary-top'><strong>{task.title}</strong></span><span className='work-summary-meta'>{meta}</span><span className='work-summary-description'>{task.description}</span></span>
+      <span className='work-summary-content'><span className='work-summary-top'><strong>{task.title}</strong></span><span className='work-summary-meta'>{meta}</span>{task.checklist?.length ? <ChecklistProgress items={task.checklist} /> : <span className='work-summary-description'>{task.description}</span>}</span>
       <span className={state === 'просрочена' ? 'work-row-status urgent' : 'work-row-status'} data-task-state={state} title={state === 'просрочена' ? `${task.workflow} · Просрочена` : task.workflow}><i /><span>{task.workflow}</span></span>
     </button>
   </div>
@@ -78,13 +101,15 @@ function SwipeTaskRow({ task, meta, state, onOpen, onComplete }: { task: Task; m
 
 function SwipeNotification({ id, message, createdAt, read, onRead, onHide }: { id: number; message: string; createdAt: string; read: boolean; onRead: () => void; onHide: (id: number) => void }) {
   const [offset, setOffset] = useState(0)
-  const start = useRef({ x: 0, y: 0 })
+  const start = useRef<{ id: number; x: number; y: number } | null>(null)
   const dragging = useRef(false)
   const suppressClick = useRef(false)
 
   function onPointerMove(event: ReactPointerEvent<HTMLButtonElement>) {
-    const x = event.clientX - start.current.x
-    const y = event.clientY - start.current.y
+    const touch = start.current
+    if (event.pointerType !== 'touch' || touch?.id !== event.pointerId) return
+    const x = event.clientX - touch.x
+    const y = event.clientY - touch.y
     if (!dragging.current) {
       if (Math.abs(x) < 8 || Math.abs(y) > Math.abs(x)) return
       dragging.current = true
@@ -94,8 +119,11 @@ function SwipeNotification({ id, message, createdAt, read, onRead, onHide }: { i
   }
 
   function onPointerUp(event: ReactPointerEvent<HTMLButtonElement>) {
+    const touch = start.current
+    if (event.pointerType !== 'touch' || touch?.id !== event.pointerId) return
+    start.current = null
     if (!dragging.current) return
-    const distance = event.clientX - start.current.x
+    const distance = event.clientX - touch.x
     dragging.current = false
     suppressClick.current = true
     if (distance < -68) {
@@ -107,7 +135,7 @@ function SwipeNotification({ id, message, createdAt, read, onRead, onHide }: { i
 
   return <div className={read ? 'notification-swipe read' : 'notification-swipe unread'}>
     <div className='notification-hide' aria-hidden='true'>Скрыть</div>
-    <button className='notification-content' style={{ transform: `translate3d(${offset}px, 0, 0)` }} aria-label={read ? message : `${message}. Отметить прочитанным`} onPointerDown={event => { start.current = { x: event.clientX, y: event.clientY }; dragging.current = false; suppressClick.current = false }} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { dragging.current = false; setOffset(0) }} onClick={() => { if (suppressClick.current) { suppressClick.current = false; return } if (!read) { haptic(); onRead() } }}>
+    <button className='notification-content' style={{ transform: `translate3d(${offset}px, 0, 0)` }} aria-label={read ? message : `${message}. Отметить прочитанным`} onPointerDown={event => { suppressClick.current = false; if (event.pointerType !== 'touch' || !event.isPrimary) return; start.current = { id: event.pointerId, x: event.clientX, y: event.clientY }; dragging.current = false }} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={event => { if (start.current?.id !== event.pointerId) return; start.current = null; dragging.current = false; setOffset(0) }} onClick={event => { if (event.detail && suppressClick.current) { suppressClick.current = false; return } if (!read) onRead() }}>
       <span className='notification-dot' aria-hidden='true' /><span className='notification-text'><span className='notification-message'>{message}</span><small>{createdAt}</small></span>
     </button>
   </div>
@@ -126,6 +154,8 @@ export default function Workspace() {
   const [queueError, setQueueError] = useState<{ id: string; message: string } | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [createKind, setCreateKind] = useState<'create' | 'initiative'>('initiative')
+  const [createEmployee, setCreateEmployee] = useState<number | null>(null)
+  const [employeeFilter, setEmployeeFilter] = useState<number | null>(null)
   const [departmentMenu, setDepartmentMenu] = useState(false)
   const [hiddenNotifications, setHiddenNotifications] = useState<number[]>([])
   const [pull, setPull] = useState(0)
@@ -167,6 +197,8 @@ export default function Workspace() {
           if (previous && previous.user.id !== next.user.id) {
             await clearLocal()
             setCreateOpen(false)
+            setCreateEmployee(null)
+            setEmployeeFilter(null)
             setSelectedTask(null)
           }
           const queue = await readLocal<Pending[]>('queue') || []
@@ -212,14 +244,22 @@ export default function Workspace() {
     async function start() {
       try {
         const cached = await readLocal<Data>('snapshot')
+        if (!mounted) return
         const params = new URLSearchParams(window.location.search)
+        const intent = taskLinkIntent(params)
         if (params.get('tab') === 'announcements') setTab('Объявления')
         if (params.get('tab') === 'departments') setTab('Отделы')
         if (params.get('tab') === 'notifications') setTab('Уведомления')
         if (params.get('view') === 'calendar') setView('Календарь')
-        if (params.has('create')) { setCreateKind('create'); setCreateOpen(true) }
+        if (intent.create) {
+          setCreateKind('create')
+          setCreateEmployee(intent.employee)
+          setCreateOpen(true)
+        } else if (intent.employee !== null) {
+          setEmployeeFilter(intent.employee)
+          setFilter('all')
+        }
         if (params.has('task')) setSelectedTask(Number(params.get('task')))
-        if (!mounted) return
         if (cached) { state.current = cached; setData(cached) }
         setPending(await readLocal<Pending[]>('queue') || [])
         await sync()
@@ -268,6 +308,16 @@ export default function Workspace() {
     setBusy(true)
     try {
       const fields: Record<string, unknown> = Object.fromEntries(form.entries())
+      if (kind === 'publish') {
+        const departmentIds = form.getAll('notice_department')
+        fields.departmentIds = fields.audience === 'departments' ? departmentIds : null
+        delete fields.audience
+        delete fields.notice_department
+      }
+      if (kind === 'template' || kind === 'editTemplate') {
+        fields.items = form.getAll('checklist_item').map(item => String(item).trim())
+        delete fields.checklist_item
+      }
       const file = form.get('photo')
       delete fields.photo
       delete fields.action
@@ -316,22 +366,24 @@ export default function Workspace() {
   const currentTime = now || data.generatedAt
   const stateOf = (task: Task) => taskState(task, currentTime)
   const overdue = (task: Task) => stateOf(task) === 'просрочена'
-  const shownTasks = data.tasks.filter(task => (!department || task.department_id === Number(department) || data.people.find(person => person.id === task.assigned_to)?.department === Number(department)) && (filter === 'all' || filter === 'mine' && task.claimed && task.assigned_to === data.user.id || filter === 'overdue' && overdue(task) || filter === 'review' && task.workflow === 'на проверке' || filter === 'active' && (task.workflow !== 'выполнена' || pending.some(item => item.task === task.id))))
+  const filteredEmployee = assignableEmployee(data.people, employeeFilter)
+  const shownTasks = data.tasks.filter(task => (!filteredEmployee || !task.initiative && task.claimed && task.assigned_to === filteredEmployee.id) && (!department || task.department_id === Number(department) || data.people.find(person => person.id === task.assigned_to)?.department === Number(department)) && (filter === 'all' || filter === 'mine' && task.claimed && task.assigned_to === data.user.id || filter === 'overdue' && overdue(task) || filter === 'review' && task.workflow === 'на проверке' || filter === 'active' && (task.workflow !== 'выполнена' || pending.some(item => item.task === task.id))))
   const unread = data.notifications.filter(item => !item.read_at).length
   const selected = selectedTask === null ? null : data.tasks.find(task => task.id === selectedTask || task.client_id === selectedTask)
   const openTask = (id: number) => setSelectedTask(data.tasks.find(task => task.id === id)?.client_id ?? id)
 
   function reminderField(value: number | null = null) {
-    return <label>Уведомить заранее<select name='reminder_hours' defaultValue={value ?? 'previous-day'}><option value='previous-day'>Накануне в 12:00 (Москва)</option>{[0, 1, 4, 12, 24, 48, 72, 168, ...(value !== null ? [value] : [])].filter((hours, index, all) => all.indexOf(hours) === index).sort((a, b) => a - b).map(hours => <option key={hours} value={hours}>{hours === 0 ? 'В момент срока' : `За ${hours} ч`}</option>)}</select><small>Повторять каждые 4 часа до завершения задачи.</small></label>
+    return <label>Уведомить заранее<select name='reminder_hours' defaultValue={value ?? 'previous-day'}><option value='previous-day'>Накануне в 12:00</option>{[0, 1, 4, 12, 24, 48, 72, 168, ...(value !== null ? [value] : [])].filter((hours, index, all) => all.indexOf(hours) === index).sort((a, b) => a - b).map(hours => <option key={hours} value={hours}>{hours === 0 ? 'В момент срока' : `За ${hours} ч`}</option>)}</select><small>Повтор каждые 4 ч до завершения</small></label>
   }
 
   function openCreate() {
     setCreateKind(manager ? 'create' : 'initiative')
+    setCreateEmployee(filteredEmployee?.id ?? null)
     setCreateOpen(true)
   }
 
   function completeFromSwipe(task: Task) {
-    const canComplete = task.claimed && task.assigned_to === data!.user.id && ['в работе', 'проблема'].includes(task.workflow) && !task.require_comment && !task.require_photo
+    const canComplete = task.claimed && task.assigned_to === data!.user.id && ['в работе', 'проблема'].includes(task.workflow) && !task.require_comment && !task.require_photo && !task.checklist?.some(item => !item.checked)
     if (canComplete) send('complete', { task: task.id, version: task.version, action: 'complete' })
     else openTask(task.id)
   }
@@ -366,33 +418,45 @@ export default function Workspace() {
     return <SwipeTaskRow key={task.client_id ?? task.id} task={task} state={stateOf(task)} meta={`${date(task.deadline)} · ${task.claimed ? names(task.assigned_to) : departmentName || 'Без исполнителя'}`} onOpen={() => openTask(task.id)} onComplete={() => completeFromSwipe(task)} />
   }
 
-  function taskCard(task: Task) {
+  function taskCard(task: Task, inline = false) {
     const owner = task.claimed && task.assigned_to === data!.user.id
     const reviewer = task.assigned_to !== data!.user.id && (data!.user.is_superadmin || task.created_by === data!.user.id || data!.people.find(person => person.id === task.assigned_to)?.assignable)
     const waiting = data!.handovers.find(item => item.task_id === task.id && !item.accepted_at)
-    const queued = task.id < 0 || pending.some(item => item.task === task.id || item.taskOperation && item.taskOperation === task.client_id)
+    const taskPending = pending.filter(item => item.task === task.id || item.taskOperation && item.taskOperation === task.client_id)
+    const canTransfer = owner && !task.initiative && task.workflow !== 'выполнена' && !waiting && !taskPending.some(item => item.kind === 'handover')
+    const department = data!.people.find(person => person.id === data!.user.id)?.department
+    const delegationTargets = canTransfer && data!.user.can_delegate_freely && department != null ? data!.people.filter(person => person.department === department && person.id !== data!.user.id) : []
+    const queued = task.id < 0 || taskPending.length > 0
     const editable = task.created_by === data!.user.id
     const events = data!.events.filter(event => event.task_id === task.id)
     const photos = events.filter(event => event.has_photo)
     return <article className='work-task-detail' key={task.client_id ?? task.id}>
-      <div className='work-heading'><div className='work-task-title'><span className='work-task-mark'><CheckCircle2 size={19} /></span><h2 id='task-dialog-title'>{task.title}</h2></div><span className={overdue(task) ? 'work-status urgent' : 'work-status'}>{task.workflow}{overdue(task) ? ' · Просрочена' : ''}</span></div>
+      <div className='work-heading'><div className='work-task-title'><span className='work-task-mark'><CheckCircle2 size={19} /></span><h2 id={inline ? undefined : 'task-dialog-title'}>{task.title}</h2></div><span className={overdue(task) ? 'work-status urgent' : 'work-status'}>{task.workflow}{overdue(task) ? ' · Просрочена' : ''}</span></div>
       <p className='work-meta'>{task.initiative ? 'Личная инициатива' : `Поручение · ${names(task.created_by)}`}</p>
-      <p className='work-description'>{task.description}</p>
-      <div className='work-facts'><span><Clock3 size={15} />{date(task.deadline)}</span><span>{task.priority} приоритет</span><span>{task.department_id ? data!.departments.find(item => item.id === task.department_id)?.name + ' · ' : ''}{task.claimed ? names(task.assigned_to) : 'Ожидает ответственного'}</span></div>
+      {!task.checklist?.length && <p className='work-description'>{task.description}</p>}
+      {task.checklist && task.checklist.length > 0 && <fieldset className='task-checklist' disabled={busy || !owner || !['в работе', 'проблема'].includes(task.workflow)}>
+        <legend>Пункты чек-листа</legend>
+        <ChecklistProgress items={task.checklist} />
+        {task.checklist.map((item, index) => <label key={index}><input type='checkbox' checked={item.checked} onChange={event => send('checkItem', { task: task.id, version: task.version, index, checked: event.target.checked })} /><span>{item.text}</span></label>)}
+        {owner && task.workflow === 'новая' && <small>Примите задачу, чтобы отмечать пункты.</small>}
+        {owner && ['в работе', 'проблема'].includes(task.workflow) && task.checklist.some(item => !item.checked) && <small>Чтобы завершить задачу, отметьте все пункты.</small>}
+      </fieldset>}
+      <div className='work-facts'><span><Clock3 size={15} />{date(task.deadline)}</span><span className='work-priority' data-priority={task.priority} title={`Приоритет: ${task.priority}`}><span className='sr-only'>Приоритет:</span> {task.priority}</span><span>{[data!.departments.find(item => item.id === task.department_id)?.name, task.claimed ? names(task.assigned_to) : 'Без ответственного'].filter(Boolean).join(' · ')}</span></div>
       {task.require_comment || task.require_photo || task.require_review ? <p className='work-requirements'>Для результата: {[task.require_comment && 'комментарий', task.require_photo && 'фотография', task.require_review && 'проверка руководителем'].filter(Boolean).join(', ')}</p> : null}
-      {queued && <p className='work-queued' role='status'>Ожидаемый результат. Изменения ещё не подтверждены сервером.</p>}
+      {queued && <p className='work-queued' role='status'>Изменения ещё не отправлены</p>}
       {typeof task.deadline === 'string' && <p role='alert'>Руководителю нужно указать точную дату для расчёта просрочки.</p>}
       {photos.length > 0 && <div className='work-attachments' aria-label='Фотографии задачи'>{photos.map(event => <a href={`/api/photos/${event.id}`} target='_blank' rel='noreferrer' key={event.id}><img src={`/api/photos/${event.id}`} alt={event.action} loading='lazy' /><span><ImagePlus size={14} />{event.action}</span></a>)}</div>}
       <div className='work-detail-columns'>
         <aside className='work-history'><h3><History size={17} />История <span>{events.length}</span></h3>{events.map(event => <div className='work-event' key={event.id}><b>{event.action}</b><p>{event.name} · {date(event.created_at)}</p>{event.comment && <p>{event.comment}</p>}{event.has_photo ? <a href={`/api/photos/${event.id}`} target='_blank' rel='noreferrer'>Открыть фотографию</a> : null}</div>)}{!events.length && <p>Записей пока нет.</p>}</aside>
         <div className='work-task-actions'><fieldset disabled={busy}>
           {task.workflow === 'новая' && (owner || !task.claimed && data!.departments.some(item => item.id === task.department_id)) ? <button className='work-main-action' onClick={() => send('accept', { task: task.id, version: task.version })}>Принять в работу<ArrowRight size={17} /></button> : null}
-          {(owner && task.workflow !== 'выполнена' || reviewer && task.workflow === 'на проверке') ? <section className='work-result-panel'><h3>{reviewer && task.workflow === 'на проверке' ? 'Проверка результата' : 'Результат или проблема'}</h3><ResultForm task={task} owner={Boolean(owner)} reviewer={Boolean(reviewer)} busy={busy} onSubmit={submit} /></section> : null}
-          {editable && <details><summary>Изменить задачу</summary><form className='work-form' action={form => submit('edit', form, { task: task.id, version: task.version })}><label>Название<input name='title' required maxLength={200} defaultValue={task.title} /></label><label>Описание<textarea name='description' required maxLength={4000} defaultValue={task.description} /></label><label>Срок (Москва)<input type='datetime-local' name='deadline' required defaultValue={typeof task.deadline === 'number' ? new Date(task.deadline + 10800000).toISOString().slice(0, 16) : ''} /></label>{reminderField(task.reminder_hours)}<label>Приоритет<select name='priority' defaultValue={task.priority}><option>низкий</option><option>средний</option><option>высокий</option></select></label><button>Сохранить задачу</button></form></details>}
-          {editable && <details><summary>Перенести срок с пояснением</summary><form className='work-form' action={form => submit('reschedule', form, { task: task.id, version: task.version })}><label>Новый срок (Москва)<input type='datetime-local' name='deadline' required /></label><label>Причина<textarea name='comment' required /></label><button>Сохранить срок</button></form></details>}
+          {(owner && task.workflow !== 'выполнена' && !(task.checklist?.length && task.workflow === 'новая') || reviewer && task.workflow === 'на проверке') ? <section className='work-result-panel'><h3>{reviewer && task.workflow === 'на проверке' ? 'Проверка результата' : 'Результат или проблема'}</h3><ResultForm task={task} owner={Boolean(owner)} reviewer={Boolean(reviewer)} busy={busy} onSubmit={submit} /></section> : null}
+          {editable && <details><summary>Изменить задачу</summary><form className='work-form' action={form => submit('edit', form, { task: task.id, version: task.version })}><label>Название<input name='title' required maxLength={200} defaultValue={task.title} /></label><label>Описание<textarea name='description' required maxLength={4000} defaultValue={task.description} /></label><label>Срок (МСК)<input type='datetime-local' name='deadline' required defaultValue={typeof task.deadline === 'number' ? new Date(task.deadline + 10800000).toISOString().slice(0, 16) : ''} /></label>{reminderField(task.reminder_hours)}<label>Приоритет<select name='priority' defaultValue={task.priority}><option>низкий</option><option>средний</option><option>высокий</option></select></label><button>Сохранить задачу</button></form></details>}
+          {editable && <details><summary>Перенести срок</summary><form className='work-form' action={form => submit('reschedule', form, { task: task.id, version: task.version })}><label>Новый срок (МСК)<input type='datetime-local' name='deadline' required /></label><label>Причина<textarea name='comment' required /></label><button>Сохранить срок</button></form></details>}
           {Boolean(task.deletion_requested) && <div className='work-handover'><p>Запрошено удаление. Причина указана в истории.</p>{editable && <form className='work-form' action={form => submit('denyDelete', form, { task: task.id, version: task.version })}><label>Причина отказа<textarea name='comment' required /></label><button>Отклонить запрос</button></form>}</div>}
           {owner && !editable && !task.deletion_requested && <details><summary>Попросить автора удалить</summary><form className='work-form' action={form => submit('requestDelete', form, { task: task.id, version: task.version })}><label>Причина<textarea name='comment' required maxLength={4000} /></label><button>Отправить запрос</button></form></details>}
-          {owner && !task.initiative && task.workflow !== 'выполнена' && !waiting ? <details><summary>Передать ответственность</summary><form className='work-form' action={form => submit('handover', form, { task: task.id, version: task.version })}><label>Кто принимает<select name='employee' required defaultValue=''><option value=''>Выберите сотрудника</option>{data!.people.filter(person => person.id !== data!.user.id).map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><label>Что произошло и что осталось сделать<textarea name='comment' required maxLength={4000} /></label><button>Предложить передачу</button></form></details> : null}
+          {delegationTargets.length > 0 && <details><summary>Передать без подтверждения</summary><form className='work-form' action={form => submit('delegate', form, { task: task.id, version: task.version })}><label>Новый ответственный<select name='employee' required defaultValue=''><option value=''>Выберите сотрудника отдела</option>{delegationTargets.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><label>Что осталось сделать<textarea name='comment' required maxLength={4000} /></label><button>Передать задачу</button></form></details>}
+          {canTransfer ? <details><summary>Передать ответственность</summary><form className='work-form' action={form => submit('handover', form, { task: task.id, version: task.version })}><label>Кто принимает<select name='employee' required defaultValue=''><option value=''>Выберите сотрудника</option>{data!.people.filter(person => person.id !== data!.user.id).map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><label>Что произошло и что осталось сделать<textarea name='comment' required maxLength={4000} /></label><button>Предложить передачу</button></form></details> : null}
           {waiting && <div className='work-handover'><p>{waiting.from_name} → {waiting.to_name}</p><p>{waiting.note}</p><p>Ответственность остаётся у передающего до принятия.</p>{waiting.to_id === data!.user.id && <button onClick={() => send('takeover', { task: task.id, version: task.version })}>Принимаю ответственность</button>}{owner ? <button className='secondary' onClick={() => send('cancelHandover', { task: task.id, version: task.version })}>Отменить передачу</button> : null}</div>}
           {editable && <details className='work-danger'><summary>Удалить задачу</summary><p>Задача исчезнет из рабочих списков.</p><button className='secondary' onClick={() => { if (window.confirm('Удалить задачу?')) send('delete', { task: task.id, version: task.version }) }}>Подтвердить удаление</button></details>}
         </fieldset></div>
@@ -404,48 +468,99 @@ export default function Workspace() {
 
   return <div key={data.user.id} className='section-page work-page' onTouchStart={onPullStart} onTouchMove={onPullMove} onTouchEnd={onPullEnd} onTouchCancel={onPullEnd}>
     {(pull > 0 || refreshing) && <div className={refreshing ? 'work-pull refreshing' : 'work-pull'} role='status' style={{ opacity: refreshing ? 1 : Math.min(1, pull / 40), transform: `translateX(-50%) translateY(${refreshing ? 0 : Math.max(-20, pull - 48)}px)` }}><RefreshCw size={15} /><span>{refreshing ? 'Обновляем…' : pull > 52 ? 'Отпустите для обновления' : 'Потяните для обновления'}</span></div>}
-    <header className='work-hero'><div><p className='work-kicker'>Ваше рабочее пространство</p><h1>Работа команды</h1><p>Задачи, ответственность и история — в одном месте.</p></div><div className='work-hero-count'><strong>{data.tasks.filter(task => task.workflow !== 'выполнена').length}</strong><span>открытых</span></div><div className='work-hero-actions'><button className='icon-button work-refresh' onClick={() => void sync()} aria-label='Обновить данные'><RefreshCw size={18} /></button><button className='icon-button' aria-label={`Уведомления${unread ? `: ${unread} непрочитанных` : ''}`} onClick={() => setTab('Уведомления')}><Bell size={20} />{unread > 0 && <span>{unread}</span>}</button></div></header>
+    <header className='work-hero'><div><h1>Работа команды</h1></div><div className='work-hero-count'><strong>{data.tasks.filter(task => task.workflow !== 'выполнена').length}</strong><span>открытых</span></div><div className='work-hero-actions'><button className='icon-button work-refresh' onClick={() => void sync()} aria-label='Обновить данные'><RefreshCw size={18} /></button><button className={tab === 'Уведомления' ? 'icon-button selected' : 'icon-button'} aria-pressed={tab === 'Уведомления'} aria-label={`Уведомления${unread ? `: ${unread} непрочитанных` : ''}`} onClick={() => setTab('Уведомления')}><Bell size={20} />{unread > 0 && <span>{unread}</span>}</button></div></header>
     <nav className='work-tabs' aria-label='Разделы работы'>{primaryTabs.map(item => <button aria-pressed={tab === item} className={tab === item ? 'selected' : ''} key={item} onClick={() => setTab(item)}>{item}</button>)}<select aria-label='Другие разделы' className={moreTabs.includes(tab) ? 'selected' : ''} value={moreTabs.includes(tab) ? tab : ''} onChange={event => { if (event.target.value) setTab(event.target.value) }}><option value=''>Ещё</option>{moreTabs.map(item => <option key={item}>{item}</option>)}</select></nav>
     {tab === 'Задачи' && <>
       <div className='work-section-heading'><div><h2>Задачи <span>{shownTasks.length}</span></h2></div><div className='view-switch' aria-label='Вид задач'><button className={view === 'Список' ? 'selected' : ''} aria-pressed={view === 'Список'} onClick={() => setView('Список')}><List size={17} /><span>Список</span></button><button className={view === 'Календарь' ? 'selected' : ''} aria-pressed={view === 'Календарь'} onClick={() => setView('Календарь')}><CalendarDays size={17} /><span>Календарь</span></button></div></div>
       <div className='work-filters'><div className='filter-chips' aria-label='Фильтр задач'>{[{ value: 'active', label: 'Незавершённые' }, { value: 'mine', label: 'Мои' }, { value: 'overdue', label: 'Просроченные' }, { value: 'review', label: 'На проверке' }, { value: 'all', label: 'Все' }].map(item => <button key={item.value} className={filter === item.value ? 'filter-chip selected' : 'filter-chip'} aria-pressed={filter === item.value} onClick={() => setFilter(item.value)}>{item.label}</button>)}</div><div className='department-filter'><button className={department ? 'filter-chip selected' : 'filter-chip'} aria-expanded={departmentMenu} onClick={() => setDepartmentMenu(!departmentMenu)} onContextMenu={event => { event.preventDefault(); haptic(); setDepartmentMenu(true) }}>{department ? data.departments.find(item => item.id === Number(department))?.name : 'Все отделы'}<ChevronDown size={14} /></button>{departmentMenu && <><button className='menu-dismiss' aria-label='Закрыть выбор отдела' onClick={() => setDepartmentMenu(false)} /><div className='filter-menu'><button className={!department ? 'selected' : ''} onClick={() => { setDepartment(''); setDepartmentMenu(false) }}>Все отделы</button>{data.departments.map(item => <button className={department === String(item.id) ? 'selected' : ''} key={item.id} onClick={() => { setDepartment(String(item.id)); setDepartmentMenu(false) }}>{item.name}</button>)}</div></>}</div></div>
-      {view === 'Календарь' ? <TaskCalendar tasks={shownTasks} today={currentTime} onSelect={openTask} /> : data.user.is_superadmin ? [...data.departments, { id: 0, name: 'Без отдела / Личные инициативы', assignable: false }].map(group => {
+      {filteredEmployee && <div><button type='button' className='filter-chip selected' onClick={() => setEmployeeFilter(null)} aria-label={`Сбросить фильтр по сотруднику: ${filteredEmployee.name}`}><Users size={15} />{filteredEmployee.name}<X size={15} /></button></div>}
+      {view === 'Календарь' ? <TaskCalendar tasks={shownTasks} today={currentTime} onSelect={openTask} renderTask={task => taskCard(task, true)} /> : data.user.is_superadmin ? [...data.departments, { id: 0, name: 'Без отдела / Личные инициативы', assignable: false }].map(group => {
         const tasks = shownTasks.filter(task => (task.initiative ? 0 : task.department_id || data.people.find(person => person.id === task.assigned_to)?.department || 0) === group.id)
         return tasks.length ? <section className='work-task-group' key={group.id}><h2>{group.name}<span>{tasks.length}</span></h2><div className='work-task-list'>{tasks.map(taskSummary)}</div></section> : null
-      }) : <div className='work-task-list'>{shownTasks.map(taskSummary)}</div>}{!shownTasks.length && <div className='work-empty'><CheckCircle2 size={28} /><h3>Здесь пока спокойно</h3><p>Задач по выбранному фильтру нет.</p><button onClick={openCreate}><Plus size={17} />Создать задачу</button></div>}
+      }) : <div className='work-task-list'>{shownTasks.map(taskSummary)}</div>}{!shownTasks.length && <div className='work-empty'><CheckCircle2 size={28} /><h3>Нет задач по этому фильтру</h3><button onClick={openCreate}><Plus size={17} />Создать задачу</button></div>}
     </>}
     {tab === 'Задачи' && shownTasks.length > 0 && <button className='work-fab' onClick={openCreate} aria-label='Создать задачу'><Plus size={23} /><span>Новая задача</span></button>}
     {tab === 'Смены' && <>
-      {manager && <details className='content-card work-create'><summary><Plus size={17} />Запланировать смену</summary><form className='work-form' action={form => submit('shift', form)}><fieldset disabled={busy}><label>Название<input name='title' required maxLength={200} placeholder='Утренняя смена' /></label><label>Ответственный<select name='employee' required><option value=''>Выберите</option>{data.people.filter(person => person.assignable).map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><label>Начало (Москва)<input name='start' type='datetime-local' required /></label><label>Окончание (Москва)<input name='end' type='datetime-local' required /></label><button>Создать смену</button></fieldset></form></details>}
-      <div className='work-card-grid'>{data.shifts.map(shift => <article key={shift.id} className='content-card'><h2>{shift.title}</h2><span className='work-status'>{shift.closed_at ? 'Закрыта' : 'Открыта'}</span><p>{date(shift.starts_at)} — {date(shift.ends_at)}</p><p>Ответственный: {names(shift.owner_id)}</p>{data.tasks.filter(task => task.shift_id === shift.id).map(task => <button className='secondary work-linked-task' key={task.client_id ?? task.id} onClick={() => openTask(task.id)}>{task.title}<ChevronRight size={15} /></button>)}{!shift.closed_at && (data.user.is_superadmin || shift.owner_id === data.user.id || shift.created_by === data.user.id) && <button disabled={busy} onClick={() => send('closeShift', { shift: shift.id })}>Закрыть смену</button>}</article>)}</div>
+      {manager && <details className='content-card work-create'><summary><Plus size={17} />Запланировать смену</summary><form className='work-form' action={form => submit('shift', form)}><fieldset disabled={busy}><label>Название<input name='title' required maxLength={200} placeholder='Утренняя смена' /></label><label>Ответственный<select name='employee' required><option value=''>Выберите</option>{data.people.filter(person => person.assignable).map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><label>Начало (МСК)<input name='start' type='datetime-local' required /></label><label>Окончание (МСК)<input name='end' type='datetime-local' required /></label><button>Создать смену</button></fieldset></form></details>}
+      <div className='work-card-grid'>{data.shifts.map(shift => <article key={shift.id} className='content-card'><div className='card-title-row'><h2>{shift.title}</h2><span className='work-status'>{shift.closed_at ? 'Закрыта' : 'Открыта'}</span></div><p className='card-meta'><span><Clock3 size={14} />{date(shift.starts_at)} — {date(shift.ends_at)}</span><span><Users size={14} />{names(shift.owner_id)}</span></p>{data.tasks.filter(task => task.shift_id === shift.id).map(task => <button className='secondary work-linked-task' key={task.client_id ?? task.id} onClick={() => openTask(task.id)}>{task.title}<ChevronRight size={15} /></button>)}{!shift.closed_at && (data.user.is_superadmin || shift.owner_id === data.user.id || shift.created_by === data.user.id) && <button disabled={busy} onClick={() => send('closeShift', { shift: shift.id })}>Закрыть смену</button>}</article>)}</div>
       {!data.shifts.length && <p>Смены ещё не запланированы.</p>}
-      {manager && <details className='content-card work-create'><summary><Plus size={17} />Ежедневный чек-лист</summary><form className='work-form' action={form => submit('template', form)}><fieldset disabled={busy}><RecipientFields people={data.people} departments={data.departments} /><label>Название процедуры<input name='title' required placeholder='Открытие зала / Подготовка кухни / Уборка / Закрытие' maxLength={200} /></label><label>Пункты, каждый с новой строки<textarea name='items' required rows={5} maxLength={4000} placeholder={'Проверить чистоту\nПодготовить рабочие места\nПроверить оборудование'} /></label><label>Ежедневный срок (Москва)<input name='time' type='time' required /></label><label><input type='checkbox' name='require_review' /> Проверка руководителем</label><button>Включить ежедневное повторение</button></fieldset></form></details>}
-      {data.templates.map(template => <article className='content-card' key={template.id}><h2>{template.title}</h2><p>Каждый день до {template.time} (Москва) · {template.active ? 'Включён' : 'Приостановлен'}</p><p className='work-description'>{template.items}</p><button disabled={busy} className='secondary' onClick={() => send('toggleTemplate', { template: template.id })}>{template.active ? 'Приостановить' : 'Возобновить'}</button></article>)}
+      {manager && <details className='content-card work-create'><summary><Plus size={17} />Ежедневный чек-лист</summary><form className='work-form' action={form => submit('template', form)}><fieldset disabled={busy}><RecipientFields people={data.people} departments={data.departments} /><label>Название<input name='title' required placeholder='Открытие зала / Подготовка кухни / Уборка / Закрытие' maxLength={200} pattern={String.raw`.*\S.*`} title='Введите название процедуры' /></label><ChecklistFields /><label>До (МСК)<input name='time' type='time' required /></label><label><input type='checkbox' name='require_review' /> Проверка руководителем</label><button>Сохранить чек-лист</button></fieldset></form></details>}
+      {data.templates.map(template => {
+        const items = Array.isArray(template.items) ? template.items : template.items.split('\n').filter(Boolean)
+        const queued = pending.some(item => item.template === template.id)
+        return <article className='content-card' key={template.id}>
+          <div className='card-title-row'><h2>{template.title}</h2><span className='work-status'>{template.active ? 'Включён' : 'Приостановлен'}</span></div>
+          <p className='card-meta'><span><Clock3 size={14} />Ежедневно до {template.time}</span></p>
+          <ol className='checklist-template-items'>{items.map((item, index) => <li key={index}>{item}</li>)}</ol>
+          {queued && <p className='work-meta' role='status'>Изменения в очереди</p>}
+          {!queued && <details key={template.version}>
+            <summary>Изменить чек-лист</summary>
+            <form className='work-form' action={form => submit('editTemplate', form, { template: template.id, version: template.version })}>
+              <fieldset disabled={busy}>
+                <label>Название<input name='title' defaultValue={template.title} required maxLength={200} pattern={String.raw`.*\S.*`} /></label>
+                <ChecklistFields initial={items.length ? items : ['']} />
+                <label>До (МСК)<input name='time' type='time' defaultValue={template.time} required /></label>
+                <label><input type='checkbox' name='require_review' defaultChecked={Boolean(template.require_review)} /> Проверка руководителем</label>
+                <button>Сохранить изменения</button>
+              </fieldset>
+            </form>
+          </details>}
+          <div className='work-actions'>
+            <button type='button' disabled={busy || queued} className='secondary' onClick={() => send('toggleTemplate', { template: template.id })}>{template.active ? 'Приостановить' : 'Возобновить'}</button>
+            <button type='button' disabled={busy || queued} className='icon-button' title='Удалить чек-лист' aria-label='Удалить чек-лист' onClick={() => { if (window.confirm('Удалить ежедневный чек-лист? Уже созданные задачи останутся.')) send('deleteTemplate', { template: template.id, version: template.version }) }}><Trash2 size={16} /></button>
+          </div>
+        </article>
+      })}
     </>}
-    {tab === 'Передача' && <><div className='work-section-heading'><div><h2>Передача задач</h2></div></div><p className='work-section-description'>Откройте задачу, опишите ситуацию и выберите принимающего. Передача вступит в силу после его подтверждения.</p><div className='work-task-list'>{data.tasks.filter(task => task.workflow !== 'выполнена').map(taskSummary)}</div>{!data.tasks.some(task => task.workflow !== 'выполнена') && <p>Незавершённых задач нет.</p>}</>}
+    {tab === 'Передача' && <><div className='work-section-heading'><div><h2>Передача задач</h2></div></div><p className='work-section-description'>Откройте задачу и выберите нового ответственного. При свободной делегации внутри отдела подтверждение не требуется. Обычную передачу получатель должен принять.</p><div className='work-task-list'>{data.tasks.filter(task => task.workflow !== 'выполнена').map(taskSummary)}</div>{!data.tasks.some(task => task.workflow !== 'выполнена') && <p>Незавершённых задач нет.</p>}</>}
     {tab === 'Объявления' && <>
-      {manager && <details className='content-card work-create'><summary><Plus size={17} />Опубликовать объявление</summary><form className='work-form' action={form => submit('publish', form)}><fieldset disabled={busy}><label>Заголовок<input name='title' required maxLength={200} /></label><label>Сообщение<textarea name='content' required maxLength={4000} /></label><label>Категория<select name='category'><option>объявление</option><option>срочное</option><option>инструкция</option></select></label><button>Опубликовать</button></fieldset></form></details>}
-      <div className='work-card-grid'>{data.notices.map(notice => <article key={notice.id} className='content-card'><span className='work-meta'>{notice.category}</span><h2>{notice.title}</h2><p className='work-description'>{notice.content}</p><button disabled={busy || Boolean(notice.acknowledged) || pending.some(item => item.notice === notice.id)} onClick={() => send('ack', { notice: notice.id })}>{notice.acknowledged ? 'Вы ознакомлены' : 'Ознакомлен'}</button>{manager && <details><summary>Ознакомились: {notice.read_count}</summary>{data.acknowledgements.filter(item => item.update_id === notice.id).map((item, index) => <p key={index}>{item.name}</p>)}</details>}</article>)}</div>
+      {data.user.can_publish_notices && <details className='content-card work-create'><summary><Plus size={17} />Опубликовать объявление</summary><form className='work-form' onSubmit={event => {
+        const form = new FormData(event.currentTarget)
+        if (form.get('audience') !== 'departments' || form.has('notice_department')) return
+        event.preventDefault()
+        setMessage('Выберите хотя бы один отдел')
+        setToastVisible(true)
+      }} action={form => submit('publish', form)}><fieldset disabled={busy}><NoticeFields /><NoticeAudience departments={data.noticeDepartments ?? []} /><button>Опубликовать</button></fieldset></form></details>}
+      <div className='work-card-grid'>{data.notices.map(notice => {
+        const editingPending = pending.some(item => (item.kind === 'editNotice' || item.kind === 'deleteNotice') && item.notice === notice.id)
+        return <article key={notice.id} className='content-card'>
+          <div className='notice-meta'><span>{notice.category}</span><span>{notice.department_ids?.length ? 'Выбранным отделам' : 'Всем сотрудникам'}</span></div>
+          <h2>{notice.title}</h2>
+          <p className='work-description'>{notice.content}</p>
+          {notice.can_ack !== 0 && <button disabled={busy || Boolean(notice.acknowledged) || pending.some(item => item.kind === 'ack' && item.notice === notice.id)} onClick={() => send('ack', { notice: notice.id })}>{notice.acknowledged ? 'Вы ознакомлены' : 'Ознакомлен'}</button>}
+          <div className='notice-actions'>
+          {notice.can_see_acknowledgements && <details><summary className='notice-read-summary' title='Кто ознакомился' aria-label={`Ознакомились: ${notice.read_count}`}><Users size={16} aria-hidden='true' /><span>{notice.read_count}</span></summary>{notice.read_count === 0 && <p className='work-meta'>Пока никто не ознакомился.</p>}{data.acknowledgements.filter(item => item.update_id === notice.id).map((item, index) => <p key={index}>{item.name}</p>)}</details>}
+          {notice.can_edit && !editingPending && <details key={notice.version}>
+            <summary className='notice-edit-summary' title='Редактировать объявление' aria-label='Редактировать объявление'><Pencil size={16} aria-hidden='true' /></summary>
+            <form className='work-form' action={form => submit('editNotice', form, { notice: notice.id, version: notice.version })}>
+              <fieldset disabled={busy}><NoticeFields notice={notice} /><button>Сохранить</button></fieldset>
+            </form>
+          </details>}
+          {notice.can_edit && !editingPending && <button type='button' className='icon-button notice-delete' title='Удалить объявление' aria-label='Удалить объявление' disabled={busy} onClick={() => { if (window.confirm('Удалить объявление для всех получателей?')) send('deleteNotice', { notice: notice.id, version: notice.version }) }}><Trash2 size={16} /></button>}
+          </div>
+          {editingPending && <p className='work-meta' role='status'>Изменения ещё не отправлены</p>}
+        </article>
+      })}</div>
     </>}
     {tab === 'Отделы' && <><div className='work-section-heading'><div><h2>Отделы</h2></div></div><div className='work-card-grid'>{data.departments.map(item => {
       const tasks = data.tasks.filter(task => task.department_id === item.id || data.people.find(person => person.id === task.assigned_to)?.department === item.id)
-      return <article key={item.id} className='content-card'><h2>{item.name}</h2><p>Открыто: {tasks.filter(task => task.workflow !== 'выполнена').length} · Просрочено: {tasks.filter(overdue).length} · На проверке: {tasks.filter(task => task.workflow === 'на проверке').length} · Выполнено: {tasks.filter(task => task.workflow === 'выполнена').length}</p><p>{data.people.filter(person => person.department === item.id).map(person => person.name).join(', ') || 'Сотрудники не назначены'}</p><button onClick={() => { setDepartment(String(item.id)); setFilter('all'); setTab('Задачи') }}>Открыть задачи отдела</button></article>
+      return <article key={item.id} className='content-card'><h2>{item.name}</h2><dl className='department-stats'>{[['Открыто', tasks.filter(task => task.workflow !== 'выполнена').length], ['Просрочено', tasks.filter(overdue).length], ['На проверке', tasks.filter(task => task.workflow === 'на проверке').length], ['Выполнено', tasks.filter(task => task.workflow === 'выполнена').length]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><p className='card-meta'><span><Users size={14} />{data.people.filter(person => person.department === item.id).map(person => person.name).join(', ') || 'Сотрудники не назначены'}</span></p><button className='secondary compact-action' onClick={() => { setDepartment(String(item.id)); setFilter('all'); setTab('Задачи') }}>Задачи отдела<ChevronRight size={15} /></button></article>
     })}</div>{!data.departments.length && <p>Отдел не назначен. Обратитесь к администратору.</p>}</>}
     {tab === 'История' && <><div className='work-section-heading'><div><h2>Журнал изменений</h2></div></div><div className='work-activity'>{data.activity.map(event => <article key={event.id}><span>{actionLabels[event.kind] || 'Изменение срока'}</span><p>{event.name}</p><small>{date(event.created_at)}</small></article>)}</div>{!data.activity.length && <p>Изменений пока нет.</p>}</>}
-    {tab === 'Уведомления' && <><div className='work-section-heading'><div><h2>Уведомления</h2></div><button className='secondary' disabled={busy} onClick={() => void enablePush()}>Включить push</button></div><div className='notification-list'>{data.notifications.filter(item => !hiddenNotifications.includes(item.id)).map(item => <SwipeNotification key={item.id} id={item.id} message={item.message} createdAt={date(item.created_at)} read={Boolean(item.read_at)} onRead={() => send('read', { notification: item.id })} onHide={id => setHiddenNotifications(items => [...items, id])} />)}</div>{(!data.notifications.length || data.notifications.every(item => hiddenNotifications.includes(item.id))) && <div className='notification-empty'><Bell size={26} /><span>Здесь пока спокойно</span></div>}</>}
+    {tab === 'Уведомления' && <><div className='work-section-heading'><div><h2>Уведомления</h2></div><button className='secondary compact-action' disabled={busy} onClick={() => void enablePush()} title='Включить push-уведомления'><BellRing size={16} />Включить</button></div><div className='notification-list'>{data.notifications.filter(item => !hiddenNotifications.includes(item.id)).map(item => <SwipeNotification key={item.id} id={item.id} message={item.message} createdAt={date(item.created_at)} read={Boolean(item.read_at)} onRead={() => send('read', { notification: item.id })} onHide={id => setHiddenNotifications(items => [...items, id])} />)}</div>{(!data.notifications.length || data.notifications.every(item => hiddenNotifications.includes(item.id))) && <div className='notification-empty'><Bell size={26} /><span>Нет уведомлений</span></div>}</>}
     {sessionExpired && <p className='form-error'>Сессия закончилась. <a href='/login'>Войти снова</a></p>}
-    {pending.length > 0 && <section className='work-bottom' aria-label='Очередь синхронизации'><details id='sync-queue' className='content-card work-queue'><summary>{queueError ? 'Требуется проверка очереди' : 'Очередь действий'} <span>{pending.length}</span></summary>{pending.map(operation => <div key={operation.id} className='work-heading'><div><span>{actionLabels[operation.kind] || 'Действие'}{operation.task ? ` · задача №${operation.task}` : ''}</span>{queueError?.id === operation.id && <p className='form-error'>{queueError.message}. Действие сохранено в очереди.</p>}</div><button disabled={busy} className='secondary' onClick={() => void removePending(operation.id)}>Удалить</button></div>)}</details></section>}
+    {pending.length > 0 && <section className='work-bottom' aria-label='Очередь синхронизации'><details id='sync-queue' className='content-card work-queue'><summary>{queueError ? 'Не удалось отправить изменения' : 'Неотправленные изменения'} <span>{pending.length}</span></summary>{pending.map(operation => <div key={operation.id} className='work-heading'><div><span>{actionLabels[operation.kind] || 'Действие'}{operation.task ? ` · задача №${operation.task}` : ''}</span>{queueError?.id === operation.id && <p className='form-error'>{queueError.message}. Действие сохранено в очереди.</p>}</div><button disabled={busy} className='secondary' onClick={() => void removePending(operation.id)}>Удалить</button></div>)}</details></section>}
     {createOpen && <div className='task-dialog-backdrop' onMouseDown={event => { if (event.target === event.currentTarget) setCreateOpen(false) }}>
       <section className='task-dialog create-dialog' role='dialog' aria-modal='true' aria-labelledby='create-dialog-title'>
         <span className='sheet-handle' aria-hidden='true' /><button className='task-dialog-close icon-button' aria-label='Закрыть создание задачи' onClick={() => setCreateOpen(false)}><X size={21} /></button>
         <div className='work-section-heading'><div><h2 id='create-dialog-title'>Новая задача</h2></div></div>
         <div className='segmented-control create-kind' aria-label='Тип задачи'><button type='button' className={activeCreateKind === 'initiative' ? 'selected' : ''} aria-pressed={activeCreateKind === 'initiative'} onClick={() => setCreateKind('initiative')}>Личная инициатива</button>{manager && <button type='button' className={activeCreateKind === 'create' ? 'selected' : ''} aria-pressed={activeCreateKind === 'create'} onClick={() => setCreateKind('create')}>Назначить команде</button>}</div>
-        <p className='create-intro'>{activeCreateKind === 'initiative' ? 'Видна только вам. Можно менять и удалять без согласования.' : 'Выберите ответственного и добавьте детали.'}</p>
+        {activeCreateKind === 'initiative' && <p className='create-intro'>Видна только вам.</p>}
         <form key={activeCreateKind} className='work-form' action={form => submit(activeCreateKind, form)}><fieldset disabled={busy}>
-          {activeCreateKind === 'create' && <RecipientFields people={data.people} departments={data.departments} />}
+          {activeCreateKind === 'create' && <RecipientFields people={data.people} departments={data.departments} employee={createEmployee} />}
           <label className='create-full'>Название<input name='title' required maxLength={200} /></label>
           <label>Описание<textarea name='description' required maxLength={4000} /></label>
-          <label>Срок (Москва)<input name='deadline' type='datetime-local' required /></label>
+          <label>Срок (МСК)<input name='deadline' type='datetime-local' required /></label>
           {reminderField()}
           <label>Приоритет<select name='priority' defaultValue='средний'><option>низкий</option><option>средний</option><option>высокий</option></select></label>
           {activeCreateKind === 'create' && <label>Смена<select name='shift'><option value=''>Без смены</option>{data.shifts.filter(shift => !shift.closed_at && (data.user.is_superadmin || shift.created_by === data.user.id || shift.owner_id === data.user.id)).map(shift => <option key={shift.id} value={shift.id}>{shift.title} · {date(shift.starts_at)}</option>)}</select></label>}

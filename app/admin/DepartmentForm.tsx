@@ -1,7 +1,31 @@
 'use client'
 
+import { ChevronDown } from 'lucide-react'
 import { useActionState } from 'react'
-import { createDepartment } from './actions'
+import { createDepartment, saveDepartmentSetting } from './actions'
+
+type Department = { id: number; name: string; can_publish_notices: number; can_delegate_freely: number }
+
+function DepartmentSwitch({ department, kind, label, enabled }: { department: Department; kind: 'departmentPublishing' | 'departmentDelegation'; label: string; enabled: boolean }) {
+  const [state, action, pending] = useActionState(saveDepartmentSetting, { error: '', success: '' })
+  return <form action={action} className='department-row'>
+    <input type='hidden' name='department' value={department.id} />
+    <input type='hidden' name='kind' value={kind} />
+    <input type='hidden' name='enabled' value={enabled ? '0' : '1'} />
+    <span>{label}</span>
+    <button className='switch' type='submit' role='switch' aria-checked={enabled} disabled={pending} aria-label={`${department.name}: ${label}`} />
+    {state.error && <span className='form-error' role='alert'>{state.error}</span>}
+    {state.success && <span className='form-success' role='status'>{state.success}</span>}
+  </form>
+}
+
+export function DepartmentSettings({ department }: { department: Department }) {
+  return <details className='department-card'>
+    <summary className='admin-disclosure'><strong>{department.name}</strong><ChevronDown className='person-chevron' size={16} aria-hidden='true' /></summary>
+    <DepartmentSwitch department={department} kind='departmentPublishing' label='Публикация объявлений' enabled={Boolean(department.can_publish_notices)} />
+    <DepartmentSwitch department={department} kind='departmentDelegation' label='Свободная делегация' enabled={Boolean(department.can_delegate_freely)} />
+  </details>
+}
 
 export default function DepartmentForm() {
   const [state, action, pending] = useActionState(createDepartment, { error: '', success: '' })

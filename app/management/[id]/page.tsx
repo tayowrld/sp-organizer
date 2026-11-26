@@ -6,13 +6,14 @@ import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { getUser } from '../../auth/actions'
 import db from '../../db'
-import { getPerson, getDepartment } from '../../people'
+import { getPerson, getDepartment, canAssignTask } from '../../people'
 import { IkonsIcon } from '../../components/IkonsIcon'
 import check from '@ikions/icons/nodes/check'
 import warning from '@ikions/icons/nodes/warning'
 import clock from '@ikions/icons/nodes/clock'
 import arrowLeft from '@ikions/icons/nodes/arrow-left'
-import { createTaskForEmployee } from './actions'
+import { List, Plus } from 'lucide-react'
+import { assignTaskHref, employeeTasksHref } from '../../work/links'
 
 type Task = {
   id: number
@@ -70,13 +71,18 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
           <h1 className='text-3xl font-extrabold tracking-tight'>{employee.name}</h1>
           <p className='text-sm text-muted-foreground mt-1'>{getDepartment(getPerson(employeeId)!)?.name || 'Отдел не назначен'}</p>
         </div>
-        <div className='flex items-center gap-1 rounded-lg border border-border bg-card px-3 py-2 text-sm text-muted-foreground'>
+        <div className='team-count text-muted-foreground'>
           <IkonsIcon data={clock} variant='outline' size={16} />
           <span>{tasks.length} задач</span>
         </div>
       </div>
 
-      <div className='grid grid-cols-1 gap-5 lg:grid-cols-2'>
+      {canAssignTask(user, employeeId) && <nav className='employee-actions' aria-label='Действия с сотрудником'>
+        <Link href={assignTaskHref(employeeId)} className='primary-action'><Plus size={17} />Назначить задачу</Link>
+        <Link href={employeeTasksHref(employeeId)} className='back-link employee-work-link'><List size={17} />Задачи сотрудника в «Работе»</Link>
+      </nav>}
+
+      <div className='employee-tasks'>
         <div className='flex flex-col gap-3'>
           <h2 className='text-lg font-semibold'>Задачи</h2>
           {tasks.map((task) => (
@@ -94,7 +100,6 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
               <p className='text-sm text-muted-foreground leading-relaxed'>{task.description}</p>
               <div className='flex items-center gap-4 text-xs text-muted-foreground'>
                 <span>{formatDeadline(task.deadline)}</span>
-                <span className='text-border'>|</span>
                 <span className={task.priority === 'высокий' ? 'text-[#f19a91] font-medium' : task.priority === 'средний' ? 'text-muted-foreground' : 'text-muted-foreground/60'}>
                   {task.priority}
                 </span>
@@ -108,50 +113,6 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
           )}
         </div>
 
-        <div className='flex flex-col gap-5 rounded-2xl border border-border bg-card p-6 shadow-sm h-fit'>
-          <h2 className='text-lg font-semibold'>Новая задача</h2>
-          <form action={createTaskForEmployee} className='flex flex-col gap-4'>
-            <input type='hidden' name='employee' value={employeeId} />
-            <div className='flex flex-col gap-1.5'>
-              <label htmlFor='title' className='text-sm font-medium text-muted-foreground'>Название</label>
-              <input
-                id='title' name='title' type='text' required
-                className='rounded-lg border border-border bg-background px-3 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-muted-foreground/30 focus:ring-1 focus:ring-ring'
-              />
-            </div>
-            <div className='flex flex-col gap-1.5'>
-              <label htmlFor='description' className='text-sm font-medium text-muted-foreground'>Описание</label>
-              <textarea
-                id='description' name='description' required rows={3}
-                className='rounded-lg border border-border bg-background px-3 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-muted-foreground/30 focus:ring-1 focus:ring-ring'
-              />
-            </div>
-            <div className='flex flex-col gap-1.5'>
-              <label htmlFor='deadline' className='text-sm font-medium text-muted-foreground'>Дата и время (Москва)</label>
-              <input
-                id='deadline' name='deadline' type='datetime-local' required
-                className='rounded-lg border border-border bg-background px-3 py-2.5 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/50 focus:border-muted-foreground/30 focus:ring-1 focus:ring-ring'
-              />
-            </div>
-            <div className='flex flex-col gap-1.5'>
-              <label htmlFor='priority' className='text-sm font-medium text-muted-foreground'>Приоритет</label>
-              <select
-                id='priority' name='priority' required
-                className='rounded-lg border border-border bg-background px-3 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-muted-foreground/30 focus:ring-1 focus:ring-ring'
-              >
-                <option value='низкий'>Низкий</option>
-                <option value='средний'>Средний</option>
-                <option value='высокий'>Высокий</option>
-              </select>
-            </div>
-            <button
-              type='submit'
-              className='mt-1 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-accent-foreground transition-all duration-200 hover:opacity-90'
-            >
-              Назначить
-            </button>
-          </form>
-        </div>
       </div>
     </div>
   )

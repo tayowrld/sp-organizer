@@ -2,7 +2,9 @@ import db from '../db'
 import { canAssignTask, getDepartment, getPerson, type Person } from '../people'
 import { parseDeadline } from '../dates'
 
+type ChecklistItem = { text: string; checked: boolean }
 export type Task = {
+  checklist?: ChecklistItem[]
   reminder_hours: number | null
   client_id: string | null
   initiative: number
@@ -25,6 +27,13 @@ export type Task = {
   require_review: number
   shift_id: number | null
 }
+type StoredTask = Omit<Task, 'checklist'> & { checklist_items: string | null }
+type StoredTemplate = { id: number; title: string; items: string; time: string; department_id: number | null; assigned_to: number; created_by: number; require_review: number; active: number; claimed: number | null; version: number }
+const taskChecklist = (task: StoredTask) => task.checklist_items ? JSON.parse(task.checklist_items) as ChecklistItem[] : undefined
+function templateItems(template: StoredTemplate): string[] {
+  return template.claimed === null ? template.items.split('\n').map(item => item.trim()).filter(Boolean) : JSON.parse(template.items) as string[]
+}
+
 export type Operation = { id: string; kind: string; [key: string]: unknown }
 export class WorkError extends Error {
   constructor(message: string, public status = 400) { super(message) }
@@ -32,7 +41,51 @@ export class WorkError extends Error {
 function fail(message: string, status = 400): never { throw new WorkError(message, status) }
 const text = (value: unknown, max = 4000) => typeof value === 'string' ? value.trim().slice(0, max) : ''
 const number = (value: unknown) => Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : 0
+function templateFields(input: Operation) {
+  const title = text(input.title, 200), time = text(input.time)
+  const raw = Array.isArray(input.items) ? input.items : typeof input.items === 'string' ? input.items.split('\n').filter(item => item.trim()) : []
+  if (raw.length > 30) fail('Максимум 30 пунктов')
+  const items = raw.map(item => typeof item === 'string' ? item.trim() : '')
+  if (!title || !items.length || items.some(item => !item || item.length > 4000) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) fail('Укажите название, пункты чек-листа и время')
+  return { title, time, items: JSON.stringify(items) }
+}
+
 export const isManager = (user: Person) => Boolean(user.is_superadmin || db.prepare('SELECT id FROM users WHERE manager_id = ? AND is_active = 1').get(user.id))
+function canPublishNotice(user: Person) {
+  return Boolean(user.is_superadmin || db.prepare('SELECT id FROM departments WHERE id = ? AND can_publish_notices = 1').get(getDepartment(user)?.id ?? null))
+}
+function canDelegateFreely(departmentId: number | undefined) {
+  return Boolean(departmentId && db.prepare('SELECT id FROM departments WHERE id = ? AND can_delegate_freely = 1').get(departmentId))
+}
+const noticeAudience = `(
+  NOT EXISTS (SELECT 1 FROM update_departments WHERE update_id = u.id)
+  OR EXISTS (SELECT 1 FROM update_departments WHERE update_id = u.id AND department_id = @department)
+)`
+const visibleNotice = `(u.created_by = @user OR @superadmin = 1 OR ${noticeAudience})`
+const noticeViewer = (user: Person) => ({ user: user.id, superadmin: user.is_superadmin, department: getDepartment(user)?.id ?? null })
+
+export function readNotices(user: Person, limit = -1) {
+  const rows = db.prepare(`SELECT u.*,
+    (${noticeAudience}) AS can_ack,
+    EXISTS(SELECT 1 FROM acknowledgements a WHERE a.update_id = u.id AND a.user_id = @user) AS acknowledged,
+    (SELECT COUNT(*) FROM acknowledgements a WHERE a.update_id = u.id) AS read_count,
+    (SELECT json_group_array(department_id ORDER BY department_id) FROM update_departments WHERE update_id = u.id) AS audience
+    FROM updates u WHERE u.deleted = 0 AND ${visibleNotice} ORDER BY u.id DESC LIMIT @limit`).all({ ...noticeViewer(user), limit }) as {
+      id: number; title: string; content: string; category: string; created_by: number | null; version: number
+      can_ack: number; acknowledged: number; read_count: number; audience: string
+    }[]
+  return rows.map(({ audience, ...notice }) => ({ ...notice, department_ids: JSON.parse(audience) as number[], can_edit: Boolean(user.is_superadmin || notice.created_by === user.id) }))
+}
+
+function publishDepartments(value: unknown): number[] {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value) || !value.length) fail('Выберите хотя бы один отдел')
+  const ids = [...new Set(value.map(id => typeof id === 'string' || typeof id === 'number' ? number(id) : 0))]
+  const lookup = db.prepare('SELECT id FROM departments WHERE id = ?')
+  if (ids.some(id => !id || !lookup.get(id))) fail('Выберите существующие отделы')
+  return ids
+}
+
 export const departmentMembers = (id: number) => (db.prepare('SELECT id FROM users WHERE is_active = 1').all() as { id: number }[]).map(row => getPerson(row.id)!).filter(person => getDepartment(person)?.id === id)
 export const managesDepartment = (user: Person, id: number) => Boolean(db.prepare('SELECT id FROM departments WHERE id = ?').get(id) && (user.is_superadmin || user.is_admin && getDepartment(user)?.id === id))
 export function canSeeTask(user: Person, task: Task) {
@@ -111,6 +164,7 @@ export function applyOperation(user: Person, input: Operation) {
     user = getPerson(user.id)!
     if (!user?.is_active) fail('Доступ изменён', 403)
     let privateAction = input.kind === 'initiative'
+    let noticeId: number | undefined
     if (input.kind === 'create' || input.kind === 'initiative') addTask(user, input)
     else if (input.kind === 'superadmin') {
       if (!user.is_superadmin) fail('Назначать главных администраторов может только главный администратор', 403)
@@ -121,17 +175,42 @@ export function applyOperation(user: Person, input: Operation) {
       if (!enabled && target.is_superadmin && (db.prepare('SELECT COUNT(*) AS n FROM users WHERE is_superadmin = 1 AND is_active = 1').get() as { n: number }).n <= 1) fail('Нельзя снять права последнего главного администратора')
       db.prepare('UPDATE users SET is_superadmin = ? WHERE id = ?').run(Number(enabled), target.id)
       for (const id of new Set([target.id, user.id, ...(db.prepare('SELECT id FROM users WHERE is_superadmin = 1 AND is_active = 1').all() as { id: number }[]).map(person => person.id)])) notify(id, `${user.name}: ${enabled ? 'назначен главным администратором' : 'сняты права главного администратора'} — ${target.name}`)
-    } else if (input.kind === 'publish') {
-      if (!isManager(user)) fail('Публиковать может руководитель', 403)
-      const title = text(input.title, 200), content = text(input.content)
-      const category = text(input.category)
-      if (!title || !content || !['объявление', 'срочное', 'инструкция'].includes(category)) fail('Заполните объявление')
-      db.prepare('INSERT INTO updates (title, content, category, created_by) VALUES (?, ?, ?, ?)').run(title, content, category, user.id)
-      for (const person of db.prepare('SELECT id FROM users WHERE is_active = 1').all() as { id: number }[]) notify(person.id, `Объявление: ${title}`)
+    } else if (input.kind === 'departmentPublishing' || input.kind === 'departmentDelegation') {
+      if (!user.is_superadmin) fail('Настраивать права отделов может только главный администратор', 403)
+      if (typeof input.enabled !== 'boolean') fail('Укажите, включено ли право отдела')
+      const setting = input.kind === 'departmentPublishing' ? 'can_publish_notices' : 'can_delegate_freely'
+      const result = db.prepare(`UPDATE departments SET ${setting} = ? WHERE id = ?`).run(Number(input.enabled), number(input.department))
+      if (!result.changes) fail('Отдел не найден', 404)
+    } else if (input.kind === 'publish' || input.kind === 'editNotice' || input.kind === 'deleteNotice') {
+      const title = text(input.title, 200), content = text(input.content), category = text(input.category)
+      if (input.kind === 'publish') {
+        if (!canPublishNotice(user)) fail('У вашего отдела нет права публиковать объявления', 403)
+        if (!title || !content || !['объявление', 'срочное', 'инструкция'].includes(category)) fail('Заполните объявление')
+        const departments = publishDepartments(input.departmentIds)
+        const result = db.prepare('INSERT INTO updates (title, content, category, created_by) VALUES (?, ?, ?, ?)').run(title, content, category, user.id)
+        noticeId = Number(result.lastInsertRowid)
+        const link = db.prepare('INSERT INTO update_departments VALUES (?, ?)')
+        for (const department of departments) link.run(result.lastInsertRowid, department)
+        const recipients = departments.length ? new Set(departments.flatMap(id => departmentMembers(id).map(person => person.id))) : new Set((db.prepare('SELECT id FROM users WHERE is_active = 1').all() as { id: number }[]).map(person => person.id))
+        for (const recipient of recipients) notify(recipient, `Объявление: ${title}`)
+      } else {
+        const notice = db.prepare(`SELECT u.id, u.created_by, u.version FROM updates u WHERE u.id = @id AND u.deleted = 0 AND ${visibleNotice}`).get({ id: number(input.notice), ...noticeViewer(user) }) as { id: number; created_by: number | null; version: number } | undefined
+        if (!notice) fail('Объявление не найдено', 404)
+        if (!user.is_superadmin && notice.created_by !== user.id) fail('Нет права изменять или удалять это объявление', 403)
+        if (input.version !== notice.version) fail('Объявление уже изменено. Откройте актуальную версию.', 409)
+        noticeId = notice.id
+        if (input.kind === 'deleteNotice') {
+          db.prepare('UPDATE updates SET deleted = 1, version = version + 1 WHERE id = ?').run(notice.id)
+        } else {
+          if (!title || !content || !['объявление', 'срочное', 'инструкция'].includes(category)) fail('Заполните объявление')
+          db.prepare('UPDATE updates SET title = ?, content = ?, category = ?, version = version + 1 WHERE id = ?').run(title, content, category, notice.id)
+        }
+      }
     } else if (input.kind === 'ack') {
-      if (!db.prepare('SELECT id FROM updates WHERE id = ?').get(number(input.notice))) fail('Объявление не найдено', 404)
-      const changed = db.prepare('INSERT OR IGNORE INTO acknowledgements VALUES (?, ?, ?)').run(number(input.notice), user.id, Date.now())
-      const notice = db.prepare('SELECT title, created_by FROM updates WHERE id = ?').get(number(input.notice)) as { title: string; created_by: number | null }
+      const notice = db.prepare(`SELECT u.id, u.title, u.created_by FROM updates u WHERE u.id = @id AND u.deleted = 0 AND ${noticeAudience}`).get({ id: number(input.notice), department: noticeViewer(user).department }) as { id: number; title: string; created_by: number | null } | undefined
+      if (!notice) fail('Объявление не найдено', 404)
+      noticeId = notice.id
+      const changed = db.prepare('INSERT OR IGNORE INTO acknowledgements VALUES (?, ?, ?)').run(notice.id, user.id, Date.now())
       if (changed.changes && notice.created_by) notify(notice.created_by, `${user.name} ознакомился: ${notice.title}`)
     } else if (input.kind === 'read') {
       db.prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND id <= ?').run(Date.now(), user.id, number(input.notification))
@@ -149,18 +228,26 @@ export function applyOperation(user: Person, input: Operation) {
       db.prepare('UPDATE shifts SET closed_at = ? WHERE id = ? AND closed_at IS NULL').run(Date.now(), shift.id)
     } else if (input.kind === 'template') {
       const target = recipient(user, input)
-      const title = text(input.title, 200), items = text(input.items), time = text(input.time)
-      if (!title || !items || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) fail('Укажите название, пункты чек-листа и время')
-      if (items.split('\n').filter(Boolean).length > 30) fail('Максимум 30 пунктов')
+      const { title, time, items } = templateFields(input)
       for (const id of new Set([user.id, ...(target.department ? departmentMembers(target.department).map(person => person.id) : [target.employee])])) notify(id, `Настроен ежедневный чек-лист: ${title}`)
-      db.prepare('INSERT INTO templates (title, items, department_id, assigned_to, created_by, time, require_review) VALUES (?, ?, ?, ?, ?, ?, ?)').run(title, items, target.department, target.employee, user.id, time, input.require_review ? 1 : 0)
-    } else if (input.kind === 'toggleTemplate') {
-      const template = db.prepare('SELECT * FROM templates WHERE id = ?').get(number(input.template)) as { created_by: number; id: number; assigned_to: number; department_id: number | null; title: string } | undefined
+      db.prepare('INSERT INTO templates (title, items, department_id, assigned_to, created_by, time, require_review, claimed) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(title, items, target.department, target.employee, user.id, time, input.require_review ? 1 : 0, target.claimed)
+    } else if (['toggleTemplate', 'editTemplate', 'deleteTemplate'].includes(input.kind)) {
+      const template = db.prepare('SELECT * FROM templates WHERE id = ? AND deleted = 0').get(number(input.template)) as StoredTemplate | undefined
       if (!template || !(user.is_superadmin || template.created_by === user.id)) fail('Шаблон недоступен', 403)
-      for (const id of new Set([template.created_by, ...(template.department_id ? departmentMembers(template.department_id).map(person => person.id) : [template.assigned_to])])) notify(id, `Изменено расписание чек-листа: ${template.title}`)
-      db.prepare('UPDATE templates SET active = 1 - active WHERE id = ?').run(template.id)
+      if (input.kind !== 'toggleTemplate' && (input.version ?? 0) !== template.version) fail('Чек-лист уже изменён. Откройте актуальную версию.', 409)
+      const recipients = new Set([template.created_by, ...(template.department_id ? departmentMembers(template.department_id).map(person => person.id) : [template.assigned_to])])
+      if (input.kind === 'deleteTemplate') {
+        db.prepare('UPDATE templates SET deleted = 1, active = 0, version = version + 1 WHERE id = ?').run(template.id)
+      } else if (input.kind === 'editTemplate') {
+        const { title, time, items } = templateFields(input)
+        db.prepare('UPDATE templates SET title = ?, items = ?, time = ?, require_review = ?, claimed = ?, version = version + 1 WHERE id = ?').run(title, items, time, input.require_review ? 1 : 0, template.claimed ?? Number(!template.department_id), template.id)
+        for (const id of recipients) notify(id, `Изменён ежедневный чек-лист: ${title}`)
+      } else {
+        db.prepare('UPDATE templates SET active = 1 - active WHERE id = ?').run(template.id)
+        for (const id of recipients) notify(id, `Изменено расписание чек-листа: ${template.title}`)
+      }
     } else {
-      const task = (input.taskOperation ? db.prepare('SELECT * FROM tasks WHERE deleted = 0 AND client_id = ? AND created_by = ?').get(text(input.taskOperation, 80), user.id) : db.prepare('SELECT * FROM tasks WHERE deleted = 0 AND id = ?').get(number(input.task))) as Task | undefined
+      const task = (input.taskOperation ? db.prepare('SELECT * FROM tasks WHERE deleted = 0 AND client_id = ? AND created_by = ?').get(text(input.taskOperation, 80), user.id) : db.prepare('SELECT * FROM tasks WHERE deleted = 0 AND id = ?').get(number(input.task))) as StoredTask | undefined
       if (!task || !canSeeTask(user, task) && !(input.kind === 'takeover' && db.prepare('SELECT id FROM handovers WHERE task_id = ? AND to_id = ? AND accepted_at IS NULL').get(task.id, user.id))) fail('Задача недоступна', 403)
       if (task.version !== Number(input.version)) fail('Задача уже изменена. Обновите данные и повторите действие.', 409)
       privateAction = Boolean(task.initiative)
@@ -169,6 +256,7 @@ export function applyOperation(user: Person, input: Operation) {
       const comment = text(input.comment)
       const { photo, mime } = attachment(input.photo)
       let state = task.workflow
+      let delegatedTo: number | undefined
       const editable = task.created_by === user.id
       if (input.kind === 'edit' || input.kind === 'delete') {
         if (!editable) fail('Изменить или удалить задачу может только её автор', 403)
@@ -199,18 +287,42 @@ export function applyOperation(user: Person, input: Operation) {
         const deadline = parseDeadline(text(input.deadline))
         if (deadline === null || !comment) fail('Укажите новый срок и причину изменения')
         db.prepare('UPDATE tasks SET deadline = ? WHERE id = ?').run(deadline, task.id)
+      } else if (input.kind === 'checkItem') {
+        if (!owner || !['в работе', 'проблема'].includes(state)) fail('Отмечать пункты может ответственный после принятия задачи', 403)
+        const checklist = taskChecklist(task)
+        const { index, checked } = input
+        if (!checklist || typeof index !== 'number' || !Number.isInteger(index) || !checklist[index] || typeof checked !== 'boolean') fail('Укажите действительный пункт чек-листа')
+        if (checklist[index].checked !== checked) {
+          checklist[index].checked = checked
+          db.prepare('UPDATE tasks SET checklist_items = ?, version = version + 1 WHERE id = ?').run(JSON.stringify(checklist), task.id)
+          audit(task.id, user.id, checked ? 'Пункт отмечен' : 'Отметка снята', checklist[index].text)
+        }
       } else if (input.kind === 'complete') {
         if (!owner || !['в работе', 'проблема'].includes(state)) fail('Сначала примите задачу в работу')
+        if (taskChecklist(task)?.some(item => !item.checked)) fail('Отметьте все пункты чек-листа')
         if (task.require_comment && !comment) fail('Для завершения нужен комментарий')
         if (task.require_photo && !photo) fail('Для завершения нужна фотография')
         state = task.require_review ? 'на проверке' : 'выполнена'
       } else if (input.kind === 'problem') {
+        if (task.checklist_items && state === 'новая') fail('Сначала примите чек-лист в работу')
         if (!owner || !['новая', 'в работе', 'проблема'].includes(state) || !comment) fail('Опишите проблему по своей незавершённой задаче')
         state = 'проблема'
       } else if (input.kind === 'approve' || input.kind === 'reject') {
         if (!reviewer || state !== 'на проверке') fail('Нет права проверять этот результат', 403)
         if (input.kind === 'reject' && !comment) fail('Укажите, что нужно исправить')
         state = input.kind === 'approve' ? 'выполнена' : 'в работе'
+      } else if (input.kind === 'delegate') {
+        const departmentId = getDepartment(user)?.id
+        const to = getPerson(number(input.employee))
+        if (!owner || task.initiative || state === 'выполнена') fail('Передать можно только свою незавершённую задачу', 403)
+        if (!canDelegateFreely(departmentId)) fail('В вашем отделе свободная делегация не включена', 403)
+        if (!to?.is_active || to.id === user.id || getDepartment(to)?.id !== departmentId) fail('Выберите другого активного сотрудника своего отдела', 403)
+        if (!comment) fail('Опишите, что осталось сделать')
+        if (db.prepare('SELECT id FROM handovers WHERE task_id = ? AND accepted_at IS NULL').get(task.id)) fail('Передача уже ожидает принятия')
+        const now = Date.now()
+        db.prepare('INSERT INTO handovers (task_id, from_id, to_id, note, created_at, accepted_at) VALUES (?, ?, ?, ?, ?, ?)').run(task.id, user.id, to.id, comment, now, now)
+        db.prepare('UPDATE tasks SET assigned_to = ? WHERE id = ?').run(to.id, task.id)
+        delegatedTo = to.id
       } else if (input.kind === 'handover') {
         if (task.initiative) fail('Инициатива остаётся личной задачей')
         const to = getPerson(number(input.employee))
@@ -230,13 +342,14 @@ export function applyOperation(user: Person, input: Operation) {
         if (pending) notify(pending.to_id, `Передача отменена: ${task.title}`)
         db.prepare('DELETE FROM handovers WHERE task_id = ? AND accepted_at IS NULL').run(task.id)
       } else fail('Неизвестное действие')
-      db.prepare('UPDATE tasks SET workflow = ?, status = ?, version = version + 1 WHERE id = ?').run(state, state === 'выполнена' ? state : state === 'новая' ? state : 'в работе', task.id)
-      const labels: Record<string, string> = { edit: 'Задача изменена', delete: 'Задача удалена', requestDelete: 'Запрошено удаление', denyDelete: 'В удалении отказано', reschedule: 'Срок изменён', accept: 'Принята в работу', complete: 'Результат отправлен', problem: 'Сообщение о проблеме', approve: 'Результат подтверждён', reject: 'Возвращена на доработку', handover: 'Передача предложена', takeover: 'Ответственность принята', cancelHandover: 'Передача отменена' }
-      audit(task.id, user.id, labels[input.kind], comment, photo, mime)
-      const interested = task.initiative ? [user.id] : [user.id, task.created_by, task.assigned_to, ...(task.department_id && !task.claimed ? departmentMembers(task.department_id).map(person => person.id) : [])]
-      for (const id of new Set(interested)) notify(id, `${user.name}: ${labels[input.kind]} — ${task.title}${comment ? ` · ${comment}` : ''}`)
+      if (input.kind !== 'checkItem') {
+        db.prepare('UPDATE tasks SET workflow = ?, status = ?, version = version + 1 WHERE id = ?').run(state, state === 'выполнена' ? state : state === 'новая' ? state : 'в работе', task.id)
+        const labels: Record<string, string> = { edit: 'Задача изменена', delete: 'Задача удалена', requestDelete: 'Запрошено удаление', denyDelete: 'В удалении отказано', reschedule: 'Срок изменён', accept: 'Принята в работу', complete: 'Результат отправлен', problem: 'Сообщение о проблеме', approve: 'Результат подтверждён', reject: 'Возвращена на доработку', handover: 'Передача предложена', delegate: 'Ответственность передана', takeover: 'Ответственность принята', cancelHandover: 'Передача отменена' }
+        audit(task.id, user.id, labels[input.kind], comment, photo, mime)
+        const interested = task.initiative ? [user.id] : [user.id, task.created_by, delegatedTo ?? task.assigned_to, ...(task.department_id && !task.claimed ? departmentMembers(task.department_id).map(person => person.id) : [])]
+        for (const id of new Set(interested)) notify(id, `${user.name}: ${labels[input.kind]} — ${task.title}${comment ? ` · ${comment}` : ''}`)      }
     }
-    const details: Operation = { ...input, private: privateAction }
+    const details: Operation = { ...input, noticeId, private: privateAction }
     delete details.photo
     db.prepare('INSERT INTO audit_log (user_id, kind, details, created_at) VALUES (?, ?, ?, ?)').run(user.id, input.kind, JSON.stringify(details), Date.now())
     db.prepare('INSERT INTO operations VALUES (?, ?)').run(input.id, user.id)
@@ -246,21 +359,23 @@ export function applyOperation(user: Person, input: Operation) {
 export function runRecurring(now = Date.now()) {
   const date = new Date(now + 3 * 3600000).toISOString().slice(0, 10)
   db.transaction(() => {
-    const templates = db.prepare('SELECT * FROM templates WHERE active = 1').all() as { id: number; title: string; items: string; time: string; department_id: number | null; assigned_to: number; created_by: number; require_review: number }[]
+    const templates = db.prepare('SELECT * FROM templates WHERE active = 1 AND deleted = 0').all() as StoredTemplate[]
     for (const template of templates) {
       const actor = getPerson(template.created_by)
       if (!actor?.is_active || !(template.department_id ? managesDepartment(actor, template.department_id) : canAssignTask(actor, template.assigned_to))) continue
       const members = template.department_id ? departmentMembers(template.department_id) : [getPerson(template.assigned_to)!]
       if (!members.length) continue
-      const items = template.items.split('\n').map(item => item.trim()).filter(Boolean)
-      items.forEach((item, index) => {
-        const occurrence = `${date}:${index}`
-        const result = db.prepare(`INSERT OR IGNORE INTO tasks (title, description, deadline, status, priority, assigned_to, created_by, department_id, claimed, template_id, occurrence, require_review) VALUES (?, ?, ?, 'новая', 'средний', ?, ?, ?, ?, ?, ?, ?)`).run(item, template.title, parseDeadline(`${date}T${template.time}`), members[0].id, actor.id, template.department_id, template.department_id ? 0 : 1, template.id, occurrence, template.require_review)
-        if (result.changes) {
-          audit(Number(result.lastInsertRowid), actor.id, 'Создана по ежедневному чек-листу', template.title)
-          members.forEach(person => notify(person.id, `Чек-лист «${template.title}»: ${item}`))
-        }
-      })
+      const claimed = template.claimed ?? Number(!template.department_id)
+      if (claimed && (!canAssignTask(actor, template.assigned_to) || !members.some(person => person.id === template.assigned_to))) continue
+      const items = templateItems(template)
+      if (!items.length || db.prepare('SELECT id FROM tasks WHERE template_id = ? AND (occurrence = ? OR occurrence GLOB ?)').get(template.id, date, `${date}:*`)) continue
+      const checklist = JSON.stringify(items.map(text => ({ text, checked: false })))
+      const result = db.prepare(`INSERT OR IGNORE INTO tasks (title, description, deadline, status, priority, assigned_to, created_by, department_id, claimed, template_id, occurrence, require_review, checklist_items) VALUES (?, ?, ?, 'новая', 'средний', ?, ?, ?, ?, ?, ?, ?, ?)`).run(template.title, 'Ежедневный чек-лист', parseDeadline(`${date}T${template.time}`), claimed ? template.assigned_to : members[0].id, actor.id, template.department_id, claimed, template.id, date, template.require_review, checklist)
+      if (result.changes) {
+        audit(Number(result.lastInsertRowid), actor.id, 'Создана по ежедневному чек-листу', template.title)
+        const recipients = claimed ? [template.assigned_to] : members.map(person => person.id)
+        for (const id of recipients) notify(id, `Чек-лист «${template.title}»`)
+      }
     }
     const active = db.prepare("SELECT * FROM tasks WHERE deleted = 0 AND status != 'выполнена' AND typeof(deadline) = 'integer'").all() as Task[]
     for (const task of active) {
@@ -278,23 +393,37 @@ export function runRecurring(now = Date.now()) {
 }
 
 export function snapshot(user: Person) {
+  const manager = isManager(user)
+  const canPublish = canPublishNotice(user)
+  const departmentId = getDepartment(user)?.id
+  const notices = readNotices(user).map(notice => ({ ...notice, can_see_acknowledgements: manager || notice.can_edit }))
+  const visibleNoticeIds = new Set(notices.map(notice => notice.id))
+  const noticeIds = new Set(notices.filter(notice => notice.can_see_acknowledgements).map(notice => notice.id))
   const incoming = db.prepare('SELECT task_id FROM handovers WHERE to_id = ? AND accepted_at IS NULL').all(user.id) as { task_id: number }[]
-  const tasks = (db.prepare('SELECT * FROM tasks ORDER BY id DESC').all() as Task[]).filter(task => canSeeTask(user, task) || incoming.some(row => row.task_id === task.id))
+  const tasks = (db.prepare('SELECT * FROM tasks ORDER BY id DESC').all() as StoredTask[]).filter(task => canSeeTask(user, task) || incoming.some(row => row.task_id === task.id)).map(row => {
+    const { checklist_items, ...task } = row
+    return { ...task, checklist: checklist_items ? taskChecklist(row) : undefined }
+  })
   const ids = new Set(tasks.map(task => task.id))
   const people = (db.prepare('SELECT id FROM users WHERE is_active = 1').all() as { id: number }[]).map(row => getPerson(row.id)!).filter(person => user.is_superadmin || person.id === user.id || tasks.some(task => task.created_by === person.id) || canAssignTask(user, person.id) || person.manager_id === user.manager_id && user.manager_id !== null || getDepartment(user)?.id && getDepartment(user)?.id === getDepartment(person)?.id)
   return {
-    user: { ...user, manager: isManager(user) },
+    user: { ...user, manager, can_publish_notices: canPublish, can_delegate_freely: canDelegateFreely(departmentId) },
+    noticeDepartments: canPublish ? db.prepare('SELECT id, name FROM departments ORDER BY name').all() as { id: number; name: string }[] : [],
     tasks,
     people: people.map(person => ({ id: person.id, name: person.name, is_superadmin: person.is_superadmin, assignable: canAssignTask(user, person.id), department: getDepartment(person)?.id ?? null })),
     departments: (db.prepare('SELECT * FROM departments').all() as { id: number; name: string }[]).filter(department => user.is_superadmin || getDepartment(user)?.id === department.id).map(department => ({ ...department, assignable: managesDepartment(user, department.id) })),
     events: (db.prepare('SELECT e.id, e.task_id, e.actor_id, u.name, e.action, e.comment, e.photo IS NOT NULL AS has_photo, e.created_at FROM task_events e JOIN users u ON e.actor_id = u.id ORDER BY e.id DESC').all() as { task_id: number }[]).filter(event => ids.has(event.task_id)),
-    notices: db.prepare('SELECT u.*, EXISTS(SELECT 1 FROM acknowledgements a WHERE a.update_id = u.id AND a.user_id = ?) AS acknowledged, (SELECT COUNT(*) FROM acknowledgements a WHERE a.update_id = u.id) AS read_count FROM updates u ORDER BY id DESC').all(user.id),
-    acknowledgements: isManager(user) ? db.prepare('SELECT a.*, u.name FROM acknowledgements a JOIN users u ON u.id = a.user_id').all() : [],
+    notices,
+    acknowledgements: noticeIds.size ? (db.prepare('SELECT a.update_id, u.name FROM acknowledgements a JOIN users u ON u.id = a.user_id').all() as { update_id: number; name: string }[]).filter(row => noticeIds.has(row.update_id)) : [],
     shifts: (db.prepare('SELECT * FROM shifts ORDER BY starts_at DESC').all() as { owner_id: number; created_by: number; department_id: number | null }[]).filter(shift => user.is_superadmin || shift.owner_id === user.id || shift.created_by === user.id || shift.department_id && shift.department_id === getDepartment(user)?.id),
-    templates: (db.prepare('SELECT * FROM templates').all() as { created_by: number }[]).filter(template => user.is_superadmin || template.created_by === user.id),
+    templates: (db.prepare('SELECT * FROM templates WHERE deleted = 0').all() as StoredTemplate[]).filter(template => user.is_superadmin || template.created_by === user.id).map(template => ({ ...template, items: templateItems(template) })),
     handovers: (db.prepare('SELECT h.*, f.name AS from_name, t.name AS to_name FROM handovers h JOIN users f ON f.id = h.from_id JOIN users t ON t.id = h.to_id ORDER BY h.id DESC').all() as { task_id: number }[]).filter(row => ids.has(row.task_id)),
     notifications: db.prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 100').all(user.id),
-    activity: (db.prepare('SELECT a.id, a.user_id, a.kind, a.created_at, a.details, u.name FROM audit_log a JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 500').all() as { id: number; user_id: number; kind: string; created_at: number; name: string; details: string }[]).filter(event => event.user_id === user.id || !JSON.parse(event.details).private && (user.is_superadmin || canAssignTask(user, event.user_id))).map(event => ({ id: event.id, user_id: event.user_id, kind: event.kind, created_at: event.created_at, name: event.name })),
+    activity: (db.prepare('SELECT a.id, a.user_id, a.kind, a.created_at, a.details, u.name FROM audit_log a JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 500').all() as { id: number; user_id: number; kind: string; created_at: number; name: string; details: string }[]).filter(event => {
+      const details = JSON.parse(event.details)
+      if (details.noticeId !== undefined && !visibleNoticeIds.has(details.noticeId)) return false
+      return event.user_id === user.id || !details.private && (user.is_superadmin || canAssignTask(user, event.user_id))
+    }).map(event => ({ id: event.id, user_id: event.user_id, kind: event.kind, created_at: event.created_at, name: event.name })),
     pushKey: process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || '',
     generatedAt: Date.now(),
   }

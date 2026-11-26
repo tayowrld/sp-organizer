@@ -22,7 +22,13 @@ export function projectTasks(tasks: Task[], pending: Pending[], userId: number) 
     }
     const task = projected.find(task => operation.taskOperation ? task.client_id === operation.taskOperation : task.id === operation.task)
     if (!task || task.version !== Number(operation.version)) continue
+    if (operation.kind === 'checkItem') {
+      const { index, checked } = operation
+      if (typeof index !== 'number' || typeof checked !== 'boolean' || !task.checklist?.[index] || task.checklist[index].checked === checked) continue
+      task.checklist = task.checklist.map((item, position) => position === index ? { ...item, checked } : item)
+    }
     if (operation.kind === 'accept') { task.workflow = 'в работе'; task.claimed = 1; task.assigned_to = userId }
+    if (operation.kind === 'delegate') task.assigned_to = Number(operation.employee)
     if (operation.kind === 'complete') task.workflow = task.require_review ? 'на проверке' : 'выполнена'
     if (operation.kind === 'problem') task.workflow = 'проблема'
     if (operation.kind === 'approve') task.workflow = 'выполнена'

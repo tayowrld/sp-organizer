@@ -1,10 +1,11 @@
 import Link from 'next/link'
+import { ArrowRight, Building2, ChevronDown, UserRound, Users } from 'lucide-react'
 import { redirect } from 'next/navigation'
 import { getUser } from '../auth/actions'
 import db from '../db'
 import { canManagePerson, getDepartment, type Department, type Person } from '../people'
 import PersonForm from './PersonForm'
-import DepartmentForm from './DepartmentForm'
+import DepartmentForm, { DepartmentSettings } from './DepartmentForm'
 
 export const dynamic = 'force-dynamic'
 
@@ -13,12 +14,28 @@ export default async function AdminPage() {
   if (!user) redirect('/login')
   if (!(user.is_admin || user.is_superadmin)) redirect('/')
   const people = db.prepare(`SELECT id, name, email, manager_id, is_admin, is_superadmin, is_active, department_id FROM users ${user.is_superadmin ? '' : 'WHERE manager_id = ?'} ORDER BY is_active DESC, name`).all(...(user.is_superadmin ? [] : [user.id])) as Person[]
-  const departments = db.prepare('SELECT id, name FROM departments ORDER BY name').all() as Department[]
+  const departments = db.prepare('SELECT id, name, can_publish_notices, can_delegate_freely FROM departments ORDER BY name').all() as (Department & { can_publish_notices: number; can_delegate_freely: number })[]
   const managers = user.is_superadmin ? people.filter(person => person.is_active).map(({ id, name }) => ({ id, name })) : []
   const groups = user.is_superadmin ? [...departments.map(department => ({ name: department.name, people: people.filter(person => getDepartment(person)?.id === department.id) })), { name: 'Без отдела', people: people.filter(person => !getDepartment(person)) }] : [{ name: 'Моя команда', people }]
   return <div className='section-page'>
-    <div className='admin-heading'><div><h1>Пользователи</h1><p>{user.is_superadmin ? 'Все пользователи, их персонал и права доступа.' : 'Создание и управление сотрудниками вашей команды.'}</p></div><a href='#new-person' className='primary-action'>Добавить пользователя</a></div>
-    {Boolean(user.is_superadmin) && <p className='admin-hint'>Права главного администратора настраиваются в карточке каждого пользователя.</p>}
-    <div className='admin-layout'><section className='people-list' aria-label='Пользователи'>{groups.map(group => <section key={group.name}><h2>{group.name} · {group.people.length}</h2>{group.people.map(person => <details className='content-card person-card' key={person.id}><summary><span className='employee-avatar' aria-hidden='true'>{person.name.charAt(0)}</span><span><strong>{person.name}</strong><small>{person.email}</small></span><span className='person-access'>{!person.is_active ? 'Отключён' : person.is_superadmin ? 'Главный администратор' : person.is_admin ? 'Администратор' : 'Пользователь'}</span></summary><div className='person-details'><p>Руководитель: {people.find(manager => manager.id === person.manager_id)?.name || (person.manager_id === user.id ? user.name : 'Не назначен')}</p><p>Отдел: {getDepartment(person)?.name || 'Не назначен'}</p><p>Сотрудников: {people.filter(employee => employee.manager_id === person.id).length}</p><Link href={`/management/${person.id}`}>Посмотреть задачи →</Link></div>{canManagePerson(user, person) ? <PersonForm person={person} managers={managers} superadmin={Boolean(user.is_superadmin)} departments={departments} /> : <p className='person-details'>{person.id === user.id ? 'Ваш аккаунт.' : 'Изменение этого аккаунта недоступно.'}</p>}</details>)}</section>)}{people.length === 0 && <div className='content-card'>В вашей команде пока нет пользователей. Добавьте первого сотрудника.</div>}</section><aside id='new-person' className='content-card admin-create'><h2>Новый пользователь</h2><PersonForm managers={managers} superadmin={Boolean(user.is_superadmin)} departments={departments} />{Boolean(user.is_superadmin) && <section className='department-section'><h2>Отделы</h2>{departments.length > 0 && <ul className='department-list'>{departments.map(department => <li key={department.id}>{department.name}</li>)}</ul>}<DepartmentForm /></section>}</aside></div>
+    <div className='admin-heading'><div><h1>Пользователи</h1></div><a href='#new-person' className='primary-action admin-add'>Добавить</a></div>
+    <div className='admin-layout'>
+      <details className='content-card people-disclosure'>
+        <summary className='admin-disclosure'>Список пользователей<ChevronDown className='person-chevron' size={16} aria-hidden='true' /></summary>
+        <div className='people-list'>{groups.map(group => <section key={group.name}><h2>{group.name} · {group.people.length}</h2>{group.people.map(person => <details className='content-card person-card' key={person.id}><summary><span className='employee-avatar' aria-hidden='true'>{person.name.charAt(0)}</span><span><strong>{person.name}</strong><small>{person.email}</small></span><span className={person.is_active ? 'person-access' : 'person-access inactive'}>{!person.is_active ? 'Отключён' : person.is_superadmin ? 'Главный админ' : person.is_admin ? 'Админ' : 'Сотрудник'}</span><ChevronDown className='person-chevron' size={16} aria-hidden='true' /></summary><div className='person-details'><span title='Руководитель'><UserRound size={14} />{people.find(manager => manager.id === person.manager_id)?.name || (person.manager_id === user.id ? user.name : 'Без руководителя')}</span><span title='Отдел'><Building2 size={14} />{getDepartment(person)?.name || 'Без отдела'}</span><span title='Сотрудников в подчинении'><Users size={14} />{people.filter(employee => employee.manager_id === person.id).length}</span><Link href={`/management/${person.id}`}>Задачи<ArrowRight size={14} /></Link></div>{canManagePerson(user, person) ? <PersonForm person={person} managers={managers} superadmin={Boolean(user.is_superadmin)} departments={departments} /> : <p className='person-details'>{person.id === user.id ? 'Ваш аккаунт.' : 'Изменение этого аккаунта недоступно.'}</p>}</details>)}</section>)}{people.length === 0 && <div className='content-card'>В вашей команде пока нет пользователей. Добавьте первого сотрудника.</div>}
+        </div>
+      </details>
+      <aside className='content-card admin-create'>
+        <details className='new-person-disclosure'>
+          <summary className='admin-disclosure'>Новый пользователь<ChevronDown className='person-chevron' size={16} aria-hidden='true' /></summary>
+          <div id='new-person'><PersonForm managers={managers} superadmin={Boolean(user.is_superadmin)} departments={departments} /></div>
+        </details>
+        {Boolean(user.is_superadmin) && <details className='department-section'>
+          <summary className='admin-disclosure'>Отделы<ChevronDown className='person-chevron' size={16} aria-hidden='true' /></summary>
+          {departments.length > 0 && <ul className='department-list'>{departments.map(department => <li key={department.id}><DepartmentSettings department={department} /></li>)}</ul>}
+          <DepartmentForm />
+        </details>}
+      </aside>
+    </div>
   </div>
 }

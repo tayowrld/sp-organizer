@@ -11,6 +11,7 @@ import check from '@ikions/icons/nodes/check'
 import clock from '@ikions/icons/nodes/clock'
 import warning from '@ikions/icons/nodes/warning'
 import { Plus } from 'lucide-react'
+import { assignTaskHref } from '../work/links'
 
 type Employee = {
   id: number
@@ -36,14 +37,15 @@ export default async function ManagementPage() {
       <div className='flex items-center justify-between'>
         <h1 className='text-3xl font-extrabold tracking-tight'>Команда</h1>
         <div className='flex items-center gap-2'>
-          <div className='team-count flex items-center gap-1 text-muted-foreground'>
+          <div className='team-count flex items-center gap-1 text-muted-foreground' title={`Сотрудников: ${employees.length}`}>
             <IkonsIcon data={users} variant='outline' size={16} />
-            <span>{employees.length} сотрудников</span>
+            <span>{employees.length}</span>
           </div>
-          <Link href='/management/new' className='primary-action team-add'><Plus size={17} />Назначить задачу</Link>
+          <Link href={assignTaskHref()} className='primary-action team-add'><Plus size={17} />Назначить задачу</Link>
         </div>
       </div>
 
+      {!stats.length && <p className='work-meta'>Нет сотрудников.</p>}
       <div className='grid grid-cols-1 gap-4 md:grid-cols-3'>
         {stats.map((emp) => (
           <Link

@@ -1,4 +1,4 @@
-const CACHE = 'sp-shell-v4'
+const CACHE = 'sp-shell-v5'
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(['/offline.html', '/icon-192.png', '/icon-512.png'])))
   self.skipWaiting()
@@ -11,11 +11,13 @@ self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET' || url.origin !== self.location.origin) return
   if (url.pathname.startsWith('/_next/static/')) {
     event.respondWith(caches.open(CACHE).then(async cache => {
-      const saved = await cache.match(event.request)
-      if (saved) return saved
-      const response = await fetch(event.request)
-      if (response.ok) await cache.put(event.request, response.clone())
-      return response
+      try {
+        const response = await fetch(event.request)
+        if (response.ok) await cache.put(event.request, response.clone()).catch(() => {})
+        return response
+      } catch {
+        return await cache.match(event.request) || Response.error()
+      }
     }))
   } else if (event.request.mode === 'navigate' && !url.pathname.startsWith('/api/')) {
     event.respondWith((async () => {

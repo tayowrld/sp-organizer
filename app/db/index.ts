@@ -66,6 +66,26 @@ db.pragma('journal_mode = WAL')
 db.pragma('foreign_keys = ON')
 db.pragma('busy_timeout = 5000')
 
+db.transaction(() => {
+  const columns = db.prepare('PRAGMA table_info(updates)').all() as { name: string }[]
+  if (!columns.some(column => column.name === 'version')) db.exec('ALTER TABLE updates ADD COLUMN version INTEGER NOT NULL DEFAULT 0')
+  if (!columns.some(column => column.name === 'deleted')) db.exec('ALTER TABLE updates ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0')
+}).immediate()
+
+db.transaction(() => {
+  const columns = db.prepare('PRAGMA table_info(departments)').all() as { name: string }[]
+  if (!columns.some(column => column.name === 'can_publish_notices')) db.exec('ALTER TABLE departments ADD COLUMN can_publish_notices INTEGER NOT NULL DEFAULT 0 CHECK(can_publish_notices IN (0, 1))')
+  if (!columns.some(column => column.name === 'can_delegate_freely')) db.exec('ALTER TABLE departments ADD COLUMN can_delegate_freely INTEGER NOT NULL DEFAULT 0 CHECK(can_delegate_freely IN (0, 1))')
+}).immediate()
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS update_departments (
+    update_id INTEGER NOT NULL REFERENCES updates(id) ON DELETE CASCADE,
+    department_id INTEGER NOT NULL REFERENCES departments(id),
+    PRIMARY KEY (update_id, department_id)
+  );
+`)
+
 const taskColumns = new Set((db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[]).map(column => column.name))
 db.transaction(() => {
   for (const [name, definition] of Object.entries({
@@ -79,6 +99,7 @@ db.transaction(() => {
     shift_id: 'INTEGER',
     template_id: 'INTEGER',
     occurrence: 'TEXT',
+    checklist_items: 'TEXT',
     initiative: 'INTEGER NOT NULL DEFAULT 0',
     client_id: 'TEXT',
     reminder_hours: 'INTEGER',
@@ -127,6 +148,13 @@ db.exec(`
     endpoint TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), subscription TEXT NOT NULL
   );
 `)
+
+db.transaction(() => {
+  const columns = db.prepare('PRAGMA table_info(templates)').all() as { name: string }[]
+  if (!columns.some(column => column.name === 'claimed')) db.exec('ALTER TABLE templates ADD COLUMN claimed INTEGER')
+  if (!columns.some(column => column.name === 'version')) db.exec('ALTER TABLE templates ADD COLUMN version INTEGER NOT NULL DEFAULT 0')
+  if (!columns.some(column => column.name === 'deleted')) db.exec('ALTER TABLE templates ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0')
+}).immediate()
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS notification_settings (

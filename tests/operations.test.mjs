@@ -39,6 +39,7 @@ before(() => {
     return getPerson(Number(result.lastInsertRowid))
   }
   manager = person('Руководитель', null, 1, department)
+  db.prepare('UPDATE departments SET can_publish_notices = 1 WHERE id = ?').run(department)
   employee = person('Анна', manager.id)
   colleague = person('Борис', manager.id)
   stranger = person('Чужой', null)
@@ -122,28 +123,238 @@ test('смена не закрывается до принятия незаве�
   assert.ok(db.prepare('SELECT closed_at FROM shifts WHERE id = ?').get(shift).closed_at)
 })
 
-test('повторяющийся чек-лист создаётся один раз на московский день и приостанавливается', () => {
-  op(manager, 'template', { title: 'Открытие', items: 'Убрать зал\nПроверить кухню', time: '10:00', employee: employee.id })
-  const id = db.prepare('SELECT id FROM templates ORDER BY id DESC LIMIT 1').get().id
-  const count = () => db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE template_id = ?').get(id).n
-  runRecurring(Date.parse('2026-11-08T20:59:00Z'))
-  runRecurring(Date.parse('2026-11-08T20:59:00Z'))
-  assert.equal(count(), 2)
-  runRecurring(Date.parse('2026-11-08T21:01:00Z'))
-  assert.equal(count(), 4)
-  op(manager, 'toggleTemplate', { template: id })
-  runRecurring(Date.parse('2026-11-10T00:00:00Z'))
-  assert.equal(count(), 4)
+test('свободная делегация сразу меняет исполнителя, в том числе на руководителя, и позволяет закрыть смену', () => {
+  const grant = { department, enabled: true }
+  assert.throws(() => op(manager, 'departmentDelegation', grant), error => error.status === 403)
+  db.prepare('UPDATE users SET is_superadmin = 1 WHERE id = ?').run(stranger.id)
+  let enabled = false
+  try {
+    assert.equal(snapshot(employee).user.can_delegate_freely, false)
+    op(stranger, 'departmentDelegation', grant)
+    enabled = true
+    assert.equal(snapshot(employee).user.can_delegate_freely, true)
+    op(manager, 'shift', { title: 'Делегация', employee: employee.id, start: '2026-11-08T08:00', end: '2026-11-08T16:00' })
+    const shift = db.prepare('SELECT MAX(id) AS id FROM shifts').get().id
+    const item = create({ shift })
+    change(employee, 'accept', item.id)
+    const current = snapshot(employee).tasks.find(row => row.id === item.id)
+    const queued = { userId: employee.id, id: randomUUID(), kind: 'delegate', task: item.id, version: current.version, employee: colleague.id, comment: 'Осталось проверить зал' }
+    const projectTasks = require(join(directory, 'compiled/work/projection.js')).projectTasks
+    const [projected] = projectTasks([current], [queued], employee.id)
+    applyOperation(employee, queued)
+    applyOperation(employee, queued)
+    const received = snapshot(colleague)
+    const saved = received.tasks.find(row => row.id === item.id)
+    assert.deepEqual(saved, projected)
+    assert.equal(saved.assigned_to, colleague.id)
+    assert.equal(saved.workflow, 'в работе')
+    assert.equal(saved.version, current.version + 1)
+    assert.deepEqual(received.handovers.filter(row => row.task_id === item.id).map(row => [row.to_id, Boolean(row.accepted_at)]), [[colleague.id, true]])
+    assert.equal(received.notifications.filter(row => row.message.includes('Ответственность передана')).length, 1)
+    assert.equal(received.events.filter(row => row.task_id === item.id && row.action === 'Ответственность передана').length, 1)
+    change(colleague, 'delegate', item.id, { employee: manager.id, comment: 'Передаю руководителю' })
+    assert.equal(task(item.id).assigned_to, manager.id)
+    op(employee, 'closeShift', { shift })
+  } finally {
+    if (enabled) op(stranger, 'departmentDelegation', { ...grant, enabled: false })
+    db.prepare('UPDATE users SET is_superadmin = 0 WHERE id = ?').run(stranger.id)
+  }
 })
 
-test('объявления публикует руководитель, ознакомление не дублируется', () => {
-  assert.throws(() => op(employee, 'publish', { title: 'Тест', content: 'Текст', category: 'объявление' }), /руководитель/)
+test('свободная делегация перепроверяет права, владельца и отдел при синхронизации', () => {
+  const item = create()
+  const payload = { id: randomUUID(), kind: 'delegate', task: item.id, version: item.version, employee: colleague.id, comment: 'Остаток работы' }
+  const grant = { department, enabled: true }
+  const denied = error => error.status === 403
+  assert.throws(() => applyOperation(employee, payload), denied)
+  db.prepare('UPDATE users SET is_superadmin = 1 WHERE id = ?').run(stranger.id)
+  try {
+    op(stranger, 'departmentDelegation', grant)
+    assert.throws(() => applyOperation(manager, payload), denied)
+    assert.throws(() => applyOperation(employee, { ...payload, employee: stranger.id }), denied)
+    assert.throws(() => applyOperation(employee, { ...payload, employee: employee.id }), denied)
+    db.prepare('UPDATE users SET is_active = 0 WHERE id = ?').run(colleague.id)
+    assert.throws(() => applyOperation(employee, payload), denied)
+    db.prepare('UPDATE users SET is_active = 1 WHERE id = ?').run(colleague.id)
+    change(employee, 'handover', item.id, { employee: colleague.id, comment: 'Обычная передача' })
+    assert.throws(() => applyOperation(employee, payload), error => error.status === 409)
+    assert.throws(() => applyOperation(employee, { ...payload, version: task(item.id).version }), /ожидает принятия/)
+    change(employee, 'cancelHandover', item.id)
+    const queued = { ...payload, version: task(item.id).version }
+    op(stranger, 'departmentDelegation', { ...grant, enabled: false })
+    assert.throws(() => applyOperation(employee, queued), denied)
+    assert.equal(task(item.id).assigned_to, employee.id)
+    assert.equal(task(item.id).version, queued.version)
+  } finally {
+    op(stranger, 'departmentDelegation', { ...grant, enabled: false })
+    db.prepare('UPDATE users SET is_superadmin = 0 WHERE id = ?').run(stranger.id)
+    db.prepare('UPDATE users SET is_active = 1 WHERE id = ?').run(colleague.id)
+  }
+})
+
+test('повторяющийся чек-лист создаёт одну задачу со всеми пунктами на московский день', () => {
+  const items = ['Убрать зал', 'Проверить кухню']
+  op(manager, 'template', { title: 'Открытие', items, time: '10:00', department, employee: colleague.id, require_review: true })
+  const template = snapshot(manager).templates[0]
+  assert.deepEqual(template.items, items)
+  const rows = () => db.prepare('SELECT * FROM tasks WHERE template_id = ? ORDER BY id').all(template.id)
+  runRecurring(Date.parse('2026-11-08T20:59:00Z'))
+  runRecurring(Date.parse('2026-11-08T20:59:00Z'))
+  assert.equal(rows().length, 1)
+  const first = rows()[0]
+  const current = () => snapshot(colleague).tasks.find(item => item.id === first.id)
+  assert.equal(first.title, 'Открытие')
+  assert.equal(first.assigned_to, colleague.id)
+  assert.equal(first.claimed, 1)
+  assert.deepEqual(current().checklist, items.map(text => ({ text, checked: false })))
+  assert.throws(() => change(colleague, 'problem', first.id, { comment: 'Нет инвентаря' }), /примите/)
+  assert.throws(() => change(colleague, 'checkItem', first.id, { index: 0, checked: true }), error => error.status === 403)
+  change(colleague, 'accept', first.id)
+  assert.throws(() => change(colleague, 'complete', first.id), /пункты/)
+  assert.throws(() => change(employee, 'checkItem', first.id, { index: 0, checked: true }), error => error.status === 403)
+  change(colleague, 'checkItem', first.id, { index: 0, checked: true })
+  const projectTasks = require(join(directory, 'compiled/work/projection.js')).projectTasks
+  const queued = { userId: colleague.id, task: first.id, version: current().version, kind: 'checkItem', index: 1, checked: true }
+  const projected = projectTasks([current()], [queued], colleague.id)[0]
+  assert.deepEqual(projected.checklist.map(item => item.checked), [true, true])
+  assert.deepEqual(current().checklist.map(item => item.checked), [true, false])
+  change(colleague, 'checkItem', first.id, { index: 1, checked: true })
+  change(colleague, 'complete', first.id)
+  assert.equal(task(first.id).workflow, 'на проверке')
+  runRecurring(Date.parse('2026-11-08T21:01:00Z'))
+  assert.equal(rows().length, 2)
+  assert.deepEqual(snapshot(colleague).tasks.find(item => item.id === rows()[1].id).checklist, items.map(text => ({ text, checked: false })))
+  op(manager, 'toggleTemplate', { template: template.id })
+  runRecurring(Date.parse('2026-11-10T00:00:00Z'))
+  assert.equal(rows().length, 2)
+})
+
+test('старый шаблон сохраняет уже созданные задачи и объединяет пункты со следующего дня', () => {
+  const template = Number(db.prepare('INSERT INTO templates (title, items, assigned_to, created_by, time) VALUES (?, ?, ?, ?, ?)').run('Старый шаблон', 'Первый\nВторой', employee.id, manager.id, '10:00').lastInsertRowid)
+  const legacy = create({ title: 'Первый' })
+  db.prepare('UPDATE tasks SET template_id = ?, occurrence = ? WHERE id = ?').run(template, '2026-11-12:0', legacy.id)
+  const rows = () => db.prepare('SELECT id, occurrence, checklist_items FROM tasks WHERE template_id = ? ORDER BY id').all(template)
+  runRecurring(Date.parse('2026-11-12T08:00:00Z'))
+  assert.deepEqual(rows(), [{ id: legacy.id, occurrence: '2026-11-12:0', checklist_items: null }])
+  runRecurring(Date.parse('2026-11-13T08:00:00Z'))
+  assert.equal(rows().length, 2)
+  assert.deepEqual(JSON.parse(rows()[1].checklist_items).map(item => item.text), ['Первый', 'Второй'])
+  op(manager, 'toggleTemplate', { template })
+})
+
+test('старый пункт, похожий на JSON, сохраняется буквально', () => {
+  const template = Number(db.prepare('INSERT INTO templates (title, items, assigned_to, created_by, time) VALUES (?, ?, ?, ?, ?)').run('Старый формат', '[]', employee.id, manager.id, '10:00').lastInsertRowid)
+  assert.deepEqual(snapshot(manager).templates.find(item => item.id === template).items, ['[]'])
+  runRecurring(Date.parse('2026-11-14T08:00:00Z'))
+  const row = db.prepare('SELECT checklist_items FROM tasks WHERE template_id = ?').get(template)
+  assert.deepEqual(JSON.parse(row.checklist_items), [{ text: '[]', checked: false }])
+  op(manager, 'toggleTemplate', { template })
+})
+
+test('отдел публикует объявления только после разрешения главного администратора', () => {
+  const notice = { title: 'График', content: 'Общий график', category: 'объявление' }
+  const grant = { department, enabled: true }
+  assert.throws(() => op(manager, 'departmentPublishing', grant), error => error.status === 403)
+  db.prepare('UPDATE users SET is_superadmin = 1 WHERE id = ?').run(stranger.id)
+  try {
+    op(stranger, 'departmentPublishing', { ...grant, enabled: false })
+    assert.throws(() => op(manager, 'publish', notice), error => error.status === 403)
+    op(stranger, 'departmentPublishing', grant)
+    assert.equal(snapshot(employee).user.can_publish_notices, true)
+    op(employee, 'publish', notice)
+    assert.equal(snapshot(stranger).notices[0].title, notice.title)
+    op(stranger, 'departmentPublishing', { ...grant, enabled: false })
+    assert.throws(() => op(employee, 'publish', notice), error => error.status === 403)
+  } finally {
+    db.prepare('UPDATE departments SET can_publish_notices = 1 WHERE id = ?').run(department)
+    db.prepare('UPDATE users SET is_superadmin = 0 WHERE id = ?').run(stranger.id)
+  }
+})
+
+test('общее объявление видно всем, ознакомление не дублируется', () => {
+  assert.throws(() => op(stranger, 'publish', { title: 'Тест', content: 'Текст', category: 'объявление' }), /нет права/)
   op(manager, 'publish', { title: 'Тест', content: 'Текст', category: 'объявление' })
   const notice = db.prepare('SELECT MAX(id) AS id FROM updates').get().id
+  assert.ok(snapshot(stranger).notices.some(item => item.id === notice))
   op(employee, 'ack', { notice })
   op(employee, 'ack', { notice })
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM acknowledgements WHERE update_id = ?').get(notice).n, 1)
   assert.equal(snapshot(stranger).tasks.length, 0)
+})
+
+test('адресное объявление и уведомления доступны только выбранным отделам', () => {
+  const second = Number(db.prepare("INSERT INTO departments (name) VALUES ('Кухня')").run().lastInsertRowid)
+  const fields = { title: 'Адресный график', content: 'График отделов', category: 'объявление' }
+  assert.throws(() => op(manager, 'publish', { ...fields, departmentIds: [] }), error => error.status === 400)
+  assert.throws(() => op(manager, 'publish', { ...fields, departmentIds: [90000] }), error => error.status === 400)
+  op(manager, 'publish', { ...fields, departmentIds: [department, second, department] })
+  const notice = snapshot(employee).notices[0]
+  assert.equal(notice.title, fields.title)
+  assert.deepEqual(notice.department_ids, [department, second])
+  assert.ok(snapshot(employee).notifications.some(item => item.message.includes(fields.title)))
+  assert.ok(!snapshot(stranger).notices.some(item => item.id === notice.id))
+  assert.ok(!snapshot(stranger).notifications.some(item => item.message.includes(fields.title)))
+  assert.throws(() => op(stranger, 'ack', { notice: notice.id }), error => error.status === 404)
+  op(employee, 'ack', { notice: notice.id })
+  assert.ok(snapshot(manager).acknowledgements.some(item => item.update_id === notice.id))
+})
+
+test('руководитель вне аудитории не видит действия подчинённого с адресным объявлением', () => {
+  db.prepare('UPDATE users SET manager_id = ? WHERE id = ?').run(stranger.id, manager.id)
+  try {
+    const fields = { title: 'Закрытый график', content: 'Только для отдела', category: 'объявление' }
+    const activityBefore = snapshot(stranger).activity.map(event => event.id)
+    op(manager, 'publish', { ...fields, departmentIds: [department] })
+    const notice = snapshot(manager).notices[0].id
+    op(manager, 'editNotice', { ...fields, notice, version: 0, content: 'Уточнение' })
+    op(manager, 'ack', { notice })
+    assert.deepEqual(snapshot(stranger).activity.map(event => event.id), activityBefore)
+    assert.throws(() => op(stranger, 'editNotice', { ...fields, notice, version: 1 }), error => error.status === 404)
+  } finally {
+    db.prepare('UPDATE users SET manager_id = NULL WHERE id = ?').run(manager.id)
+  }
+})
+
+test('автор редактирует опубликованное объявление без повторной публикации', () => {
+  op(manager, 'publish', { title: 'График', content: 'Старое время', category: 'объявление' })
+  const original = db.prepare('SELECT * FROM updates ORDER BY id DESC LIMIT 1').get()
+  op(employee, 'ack', { notice: original.id })
+  op(manager, 'editNotice', { notice: original.id, version: 0, title: 'Новый график', content: 'Новое время', category: 'срочное' })
+  const updated = snapshot(employee).notices.find(notice => notice.id === original.id)
+  assert.equal(updated.title, 'Новый график')
+  assert.equal(updated.content, 'Новое время')
+  assert.equal(updated.category, 'срочное')
+  assert.equal(updated.created_at, original.created_at)
+  assert.equal(updated.acknowledged, 1)
+  assert.equal(updated.read_count, 1)
+  assert.equal(updated.version, 1)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM updates WHERE id >= ?').get(original.id).n, 1)
+})
+
+test('чужое объявление может изменить только главный администратор', () => {
+  op(manager, 'publish', { title: 'График', content: 'Исходный текст', category: 'объявление' })
+  const notice = snapshot(manager).notices[0].id
+  const edit = { notice, version: 0, title: 'График', content: 'Изменённый текст', category: 'объявление' }
+  assert.equal(snapshot(manager).notices[0].can_edit, true)
+  assert.equal(snapshot(employee).notices[0].can_edit, false)
+  assert.throws(() => op(employee, 'editNotice', edit), error => error.status === 403)
+  db.prepare('UPDATE users SET is_superadmin = 1 WHERE id = ?').run(employee.id)
+  try {
+    assert.equal(snapshot(getPerson(employee.id)).notices[0].can_edit, true)
+    op(employee, 'editNotice', edit)
+    assert.equal(snapshot(manager).notices[0].content, edit.content)
+  } finally {
+    db.prepare('UPDATE users SET is_superadmin = 0 WHERE id = ?').run(employee.id)
+  }
+})
+
+test('устаревшая правка не перезаписывает объявление', () => {
+  op(manager, 'publish', { title: 'График', content: 'Исходный текст', category: 'объявление' })
+  const notice = snapshot(manager).notices[0].id
+  const edit = { notice, version: 0, title: 'График', content: 'Первая правка', category: 'объявление' }
+  op(manager, 'editNotice', edit)
+  assert.throws(() => op(manager, 'editNotice', { ...edit, content: 'Устаревшая правка' }), error => error.status === 409)
+  assert.equal(snapshot(manager).notices[0].content, edit.content)
 })
 
 test('просрочка вычисляется по сроку, изменение срока снимает её', () => {
