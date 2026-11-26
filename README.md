@@ -62,7 +62,7 @@ npm run build
 
 ## Лицензия
 
-SP Organiser is a source-available project.
+SP Organizer is a source-available project.
 
 Исходный код открыт для изучения, личного использования, модификации и совместной разработки.
 
