@@ -38,7 +38,7 @@ export function validManager(personId: number, managerId: number | null) {
   return true
 }
 
-export type Department = { id: number; name: string }
+export type Department = { id: number; name: string; accepts_tasks_from_anyone: number }
 
 export function getDepartment(person: Person): Department | null {
   const seen = new Set<number>()
@@ -46,9 +46,13 @@ export function getDepartment(person: Person): Department | null {
   while (current && !seen.has(current.id)) {
     seen.add(current.id)
     if (current.is_admin && current.department_id !== null) {
-      return db.prepare('SELECT id, name FROM departments WHERE id = ?').get(current.department_id) as Department | undefined ?? null
+      return db.prepare('SELECT id, name, accepts_tasks_from_anyone FROM departments WHERE id = ?').get(current.department_id) as Department | undefined ?? null
     }
     current = current.manager_id === null ? undefined : getPerson(current.manager_id)
   }
   return null
+}
+
+export function canCreateTaskFor(actor: Person, target: Person, department = getDepartment(target)) {
+  return Boolean(actor.is_active && target.is_active && (actor.is_superadmin || target.manager_id === actor.id || actor.id !== target.id && department?.accepts_tasks_from_anyone))
 }

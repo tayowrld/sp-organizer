@@ -1,9 +1,11 @@
+import { getQuietHours } from './operations/quiet-hours'
 import { formatDeadline } from './dates'
 import Link from 'next/link'
 import { ArrowUpRight, ArrowRight, Plus, Check, ClipboardList, Radio } from 'lucide-react'
 import { getUser } from './auth/actions'
 import db from './db'
 import { displayStatus, readNotices } from './operations'
+import TaskPriority from './work/TaskPriority'
 
 export const dynamic = 'force-dynamic'
 
@@ -12,6 +14,7 @@ type Task = { id: number; title: string; deadline: number | string; status: stri
 export default async function HomePage() {
   const user = await getUser()
   const manager = Boolean(user && (user.is_superadmin || db.prepare('SELECT id FROM users WHERE manager_id = ? AND is_active = 1 LIMIT 1').get(user.id)))
+  const offset = getQuietHours().timezone_offset
   const tasks = user ? db.prepare(`SELECT t.*, u.name FROM tasks t JOIN users u ON u.id = t.assigned_to WHERE t.deleted = 0 AND (t.initiative = 0 OR t.created_by = ${user.id}) AND ${user?.is_superadmin ? 't.assigned_to != ?' : manager ? '(u.manager_id = ? OR t.assigned_to = ?)' : 't.assigned_to = ?'} ORDER BY CASE t.status WHEN 'просрочена' THEN 0 WHEN 'в работе' THEN 1 WHEN 'новая' THEN 2 ELSE 3 END, t.id DESC`).all(...(manager && !user.is_superadmin ? [user.id, user.id] : [user.id])) as Task[] : []
   tasks.forEach((task, index) => { tasks[index] = displayStatus(task) })
   const notices = user ? readNotices(user, 3) : []
@@ -35,7 +38,7 @@ export default async function HomePage() {
         <section className='task-panel'>
           <div className='section-heading'><h2>Текущие задачи</h2><Link href={destination}>Все задачи <ArrowRight size={16} /></Link></div>
           <div className='task-list'>
-            {active.slice(0, 4).map(task => <Link className='focus-task' key={task.id} href={`/work?task=${task.id}`}><span className='task-check' aria-hidden='true' /><div className='task-content'><h3>{task.title}</h3><div className='task-meta'><span className={task.status === 'просрочена' ? 'status-dot urgent' : 'status-dot'} data-task-state={task.status}>{task.status}</span><span>{formatDeadline(task.deadline)}</span>{task.priority === 'высокий' && <span className='priority-label'>Высокий приоритет</span>}</div></div><span className='mini-avatar' title={task.name}>{task.name.charAt(0)}</span></Link>)}
+            {active.slice(0, 4).map(task => <Link className='focus-task' key={task.id} href={`/work?task=${task.id}`}><span className='task-check' aria-hidden='true' /><div className='task-content'><TaskPriority priority={task.priority} /><h3>{task.title}</h3><div className='task-meta'><span className={task.status === 'просрочена' ? 'status-dot urgent' : 'status-dot'} data-task-state={task.status}>{task.status}</span><span>{formatDeadline(task.deadline, offset)}</span></div></div><span className='mini-avatar' title={task.name}>{task.name.charAt(0)}</span></Link>)}
             {active.length === 0 && <div className='empty-focus'><Check size={32} /><h3>{user ? 'Нет открытых задач' : 'Войдите, чтобы увидеть задачи'}</h3><Link href={user ? destination : '/login'}>{user ? 'Открыть задачи' : 'Войти в организатор'} <ArrowRight size={16} /></Link></div>}
           </div>
           {tasks.length > 0 && <div className='completion'><span><Check size={16} /> Выполнено {done} из {tasks.length}</span><div role='progressbar' aria-label='Выполненные задачи' aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${progress}%` }} /></div><b>{progress}%</b></div>}

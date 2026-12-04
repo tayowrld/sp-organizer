@@ -3,10 +3,11 @@
 import { ChevronDown } from 'lucide-react'
 import { useActionState } from 'react'
 import { createDepartment, saveDepartmentSetting } from './actions'
+import type { Department as DepartmentIdentity } from '../people'
 
-type Department = { id: number; name: string; can_publish_notices: number; can_delegate_freely: number }
+type Department = DepartmentIdentity & { can_publish_notices: number; can_delegate_freely: number }
 
-function DepartmentSwitch({ department, kind, label, enabled }: { department: Department; kind: 'departmentPublishing' | 'departmentDelegation'; label: string; enabled: boolean }) {
+function DepartmentSwitch({ department, kind, label, enabled }: { department: Department; kind: 'departmentPublishing' | 'departmentDelegation' | 'departmentTaskIntake'; label: string; enabled: boolean }) {
   const [state, action, pending] = useActionState(saveDepartmentSetting, { error: '', success: '' })
   return <form action={action} className='department-row'>
     <input type='hidden' name='department' value={department.id} />
@@ -24,6 +25,7 @@ export function DepartmentSettings({ department }: { department: Department }) {
     <summary className='admin-disclosure'><strong>{department.name}</strong><ChevronDown className='person-chevron' size={16} aria-hidden='true' /></summary>
     <DepartmentSwitch department={department} kind='departmentPublishing' label='Публикация объявлений' enabled={Boolean(department.can_publish_notices)} />
     <DepartmentSwitch department={department} kind='departmentDelegation' label='Свободная делегация' enabled={Boolean(department.can_delegate_freely)} />
+    <DepartmentSwitch department={department} kind='departmentTaskIntake' label='Задачи от всех сотрудников' enabled={Boolean(department.accepts_tasks_from_anyone)} />
   </details>
 }
 

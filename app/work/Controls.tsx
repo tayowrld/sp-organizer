@@ -3,7 +3,6 @@
 import { ImagePlus, Plus, X } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { Task } from '../operations'
-import { assignableEmployee } from './links'
 
 type Person = { id: number; name: string; assignable: boolean; department: number | null }
 type Department = { id: number; name: string; assignable: boolean }
@@ -31,17 +30,19 @@ export function PhotoField({ required = false }: { required?: boolean }) {
   </div>
 }
 
-export function RecipientFields({ people, departments, employee = null }: { people: Person[]; departments: Department[]; employee?: number | null }) {
+export function RecipientFields({ people, departments, employee = null, task = false }: { people: (Person & { taskAssignable?: boolean })[]; departments: Department[]; employee?: number | null; task?: boolean }) {
   const [target, setTarget] = useState<'employee' | 'department'>('employee')
   const [department, setDepartment] = useState('')
-  const assignable = people.filter(person => person.assignable && (target === 'employee' || !department || person.department === Number(department)))
+  const assignableDepartments = departments.filter(item => item.assignable)
+  const forDepartment = target === 'department' && assignableDepartments.length > 0
+  const assignable = people.filter(person => forDepartment ? person.assignable && person.department === Number(department) : (task ? person.taskAssignable ?? person.assignable : person.assignable))
   return <div className='recipient-fields'>
-    <div className='segmented-control' aria-label='Кому назначить'>
+    {assignableDepartments.length > 0 && <div className='segmented-control' aria-label='Кому назначить'>
       <button type='button' className={target === 'employee' ? 'selected' : ''} aria-pressed={target === 'employee'} onClick={() => { setTarget('employee'); setDepartment('') }}>Сотруднику</button>
       <button type='button' className={target === 'department' ? 'selected' : ''} aria-pressed={target === 'department'} onClick={() => setTarget('department')}>Отделу</button>
-    </div>
-    {target === 'department' && <label>Отдел<select name='department' required value={department} onChange={event => setDepartment(event.target.value)}><option value=''>Выберите отдел</option>{departments.filter(item => item.assignable).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
-    <label>{target === 'department' ? 'Ответственный в отделе' : 'Сотрудник'}<select name='employee' required={target === 'employee'} defaultValue={target === 'employee' ? assignableEmployee(assignable, employee)?.id ?? '' : ''} key={`${target}-${department}`}><option value=''>{target === 'department' ? 'Ответственный примет задачу сам' : 'Выберите сотрудника'}</option>{assignable.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select>{target === 'department' && <small>Можно назначить конкретного человека — задача останется задачей отдела.</small>}</label>
+    </div>}
+    {forDepartment && <label>Отдел<select name='department' required value={department} onChange={event => setDepartment(event.target.value)}><option value=''>Выберите отдел</option>{assignableDepartments.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
+    <label>{forDepartment ? 'Ответственный в отделе' : 'Сотрудник'}<select name='employee' required={!forDepartment} defaultValue={forDepartment ? '' : assignable.find(person => person.id === employee)?.id ?? ''} key={`${forDepartment}-${department}`}><option value=''>{forDepartment ? 'Ответственный примет задачу сам' : 'Выберите сотрудника'}</option>{assignable.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select>{forDepartment && <small>Можно назначить конкретного человека — задача останется задачей отдела.</small>}</label>
   </div>
 }
 

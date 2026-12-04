@@ -1,6 +1,7 @@
 import db from '../db'
-import { canAssignTask, getDepartment, getPerson, type Person } from '../people'
-import { parseDeadline } from '../dates'
+import { canAssignTask, canCreateTaskFor, getDepartment, getPerson, type Person } from '../people'
+import { localDateTime, parseDeadline, timeZoneOffsets } from '../dates'
+import { getQuietHours, isClockTime } from './quiet-hours'
 
 type ChecklistItem = { text: string; checked: boolean }
 export type Task = {
@@ -118,7 +119,8 @@ function recipient(user: Person, input: Operation) {
     }
     return { employee: members[0].id, department, claimed: 0 }
   }
-  if (!canAssignTask(user, employee)) fail('Нет права назначать задачи этому сотруднику', 403)
+  const target = getPerson(employee)
+  if (!target || !(input.kind === 'create' ? canCreateTaskFor(user, target) : canAssignTask(user, employee))) fail('Нет права назначать задачи этому сотруднику', 403)
   return { employee, department: null, claimed: 1 }
 }
 function reminderHours(value: unknown) {
@@ -128,12 +130,12 @@ function reminderHours(value: unknown) {
   return hours
 }
 
-function addTask(user: Person, input: Operation) {
+function addTask(user: Person, input: Operation, offset: number) {
   const initiative = input.kind === 'initiative'
   const target = initiative ? { employee: user.id, department: null, claimed: 1 } : recipient(user, input)
   const title = text(input.title, 200)
   const description = text(input.description)
-  const deadline = parseDeadline(text(input.deadline))
+  const deadline = parseDeadline(text(input.deadline), offset)
   if (!title || !description || deadline === null) fail('Заполните название, описание и корректный срок')
   const shiftId = number(input.shift) || null
   if (shiftId && !db.prepare('SELECT id FROM shifts WHERE id = ? AND closed_at IS NULL AND (created_by = ? OR owner_id = ? OR ? = 1)').get(shiftId, user.id, user.id, user.is_superadmin)) fail('Смена недоступна')
@@ -165,7 +167,11 @@ export function applyOperation(user: Person, input: Operation) {
     if (!user?.is_active) fail('Доступ изменён', 403)
     let privateAction = input.kind === 'initiative'
     let noticeId: number | undefined
-    if (input.kind === 'create' || input.kind === 'initiative') addTask(user, input)
+    const savedOffset = getQuietHours().timezone_offset
+    const rawOffset = input.timeZoneOffset
+    const offset = rawOffset === undefined ? savedOffset : typeof rawOffset === 'string' && /^-?\d+$/.test(rawOffset) ? Number(rawOffset) : rawOffset
+    if (typeof offset !== 'number' || !timeZoneOffsets.includes(offset)) fail('Выберите часовой пояс')
+    if (input.kind === 'create' || input.kind === 'initiative') addTask(user, input, offset)
     else if (input.kind === 'superadmin') {
       if (!user.is_superadmin) fail('Назначать главных администраторов может только главный администратор', 403)
       const target = getPerson(number(input.person))
@@ -175,12 +181,17 @@ export function applyOperation(user: Person, input: Operation) {
       if (!enabled && target.is_superadmin && (db.prepare('SELECT COUNT(*) AS n FROM users WHERE is_superadmin = 1 AND is_active = 1').get() as { n: number }).n <= 1) fail('Нельзя снять права последнего главного администратора')
       db.prepare('UPDATE users SET is_superadmin = ? WHERE id = ?').run(Number(enabled), target.id)
       for (const id of new Set([target.id, user.id, ...(db.prepare('SELECT id FROM users WHERE is_superadmin = 1 AND is_active = 1').all() as { id: number }[]).map(person => person.id)])) notify(id, `${user.name}: ${enabled ? 'назначен главным администратором' : 'сняты права главного администратора'} — ${target.name}`)
-    } else if (input.kind === 'departmentPublishing' || input.kind === 'departmentDelegation') {
+    } else if (input.kind === 'departmentPublishing' || input.kind === 'departmentDelegation' || input.kind === 'departmentTaskIntake') {
       if (!user.is_superadmin) fail('Настраивать права отделов может только главный администратор', 403)
       if (typeof input.enabled !== 'boolean') fail('Укажите, включено ли право отдела')
-      const setting = input.kind === 'departmentPublishing' ? 'can_publish_notices' : 'can_delegate_freely'
+      const settings = { departmentPublishing: 'can_publish_notices', departmentDelegation: 'can_delegate_freely', departmentTaskIntake: 'accepts_tasks_from_anyone' }
+      const setting = settings[input.kind]
       const result = db.prepare(`UPDATE departments SET ${setting} = ? WHERE id = ?`).run(Number(input.enabled), number(input.department))
       if (!result.changes) fail('Отдел не найден', 404)
+    } else if (input.kind === 'quietHours') {
+      if (!user.is_superadmin) fail('Настройки организации доступны только главному администратору', 403)
+      if (typeof input.enabled !== 'boolean' || !isClockTime(input.start) || !isClockTime(input.end) || input.enabled && input.start === input.end) fail('Укажите разное время начала и окончания тихих часов')
+      db.prepare('UPDATE organization_settings SET quiet_enabled = ?, quiet_start = ?, quiet_end = ?, timezone_offset = ? WHERE id = 1').run(Number(input.enabled), input.start, input.end, offset)
     } else if (input.kind === 'publish' || input.kind === 'editNotice' || input.kind === 'deleteNotice') {
       const title = text(input.title, 200), content = text(input.content), category = text(input.category)
       if (input.kind === 'publish') {
@@ -216,7 +227,7 @@ export function applyOperation(user: Person, input: Operation) {
       db.prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND id <= ?').run(Date.now(), user.id, number(input.notification))
     } else if (input.kind === 'shift') {
       const owner = number(input.employee)
-      const start = parseDeadline(text(input.start)), end = parseDeadline(text(input.end))
+      const start = parseDeadline(text(input.start), offset), end = parseDeadline(text(input.end), offset)
       if (!canAssignTask(user, owner) || !text(input.title) || start === null || end === null || end <= start) fail('Проверьте ответственного и время смены')
       for (const id of new Set([user.id, owner])) notify(id, `Запланирована смена: ${text(input.title, 200)}`)
       db.prepare('INSERT INTO shifts (title, starts_at, ends_at, owner_id, department_id, created_by) VALUES (?, ?, ?, ?, ?, ?)').run(text(input.title, 200), start, end, owner, getDepartment(getPerson(owner)!)?.id ?? null, user.id)
@@ -266,7 +277,7 @@ export function applyOperation(user: Person, input: Operation) {
           db.prepare('UPDATE tasks SET deleted = 1, deletion_requested = 0 WHERE id = ?').run(task.id)
           db.prepare('DELETE FROM handovers WHERE task_id = ? AND accepted_at IS NULL').run(task.id)
         } else {
-          const deadline = parseDeadline(text(input.deadline))
+          const deadline = parseDeadline(text(input.deadline), offset)
           const title = text(input.title, 200), description = text(input.description), priority = text(input.priority)
           if (!title || !description || deadline === null || !['низкий', 'средний', 'высокий'].includes(priority)) fail('Проверьте название, описание, срок и приоритет')
           if (input.reminder_hours !== undefined) db.prepare('UPDATE tasks SET reminder_hours = ? WHERE id = ?').run(reminderHours(input.reminder_hours), task.id)
@@ -284,7 +295,7 @@ export function applyOperation(user: Person, input: Operation) {
         state = 'в работе'
       } else if (input.kind === 'reschedule') {
         if (!editable) fail('Нет права менять срок', 403)
-        const deadline = parseDeadline(text(input.deadline))
+        const deadline = parseDeadline(text(input.deadline), offset)
         if (deadline === null || !comment) fail('Укажите новый срок и причину изменения')
         db.prepare('UPDATE tasks SET deadline = ? WHERE id = ?').run(deadline, task.id)
       } else if (input.kind === 'checkItem') {
@@ -357,8 +368,9 @@ export function applyOperation(user: Person, input: Operation) {
 }
 
 export function runRecurring(now = Date.now()) {
-  const date = new Date(now + 3 * 3600000).toISOString().slice(0, 10)
   db.transaction(() => {
+    const offset = getQuietHours().timezone_offset
+    const date = localDateTime(now, offset).slice(0, 10)
     const templates = db.prepare('SELECT * FROM templates WHERE active = 1 AND deleted = 0').all() as StoredTemplate[]
     for (const template of templates) {
       const actor = getPerson(template.created_by)
@@ -370,7 +382,7 @@ export function runRecurring(now = Date.now()) {
       const items = templateItems(template)
       if (!items.length || db.prepare('SELECT id FROM tasks WHERE template_id = ? AND (occurrence = ? OR occurrence GLOB ?)').get(template.id, date, `${date}:*`)) continue
       const checklist = JSON.stringify(items.map(text => ({ text, checked: false })))
-      const result = db.prepare(`INSERT OR IGNORE INTO tasks (title, description, deadline, status, priority, assigned_to, created_by, department_id, claimed, template_id, occurrence, require_review, checklist_items) VALUES (?, ?, ?, 'новая', 'средний', ?, ?, ?, ?, ?, ?, ?, ?)`).run(template.title, 'Ежедневный чек-лист', parseDeadline(`${date}T${template.time}`), claimed ? template.assigned_to : members[0].id, actor.id, template.department_id, claimed, template.id, date, template.require_review, checklist)
+      const result = db.prepare(`INSERT OR IGNORE INTO tasks (title, description, deadline, status, priority, assigned_to, created_by, department_id, claimed, template_id, occurrence, require_review, checklist_items) VALUES (?, ?, ?, 'новая', 'средний', ?, ?, ?, ?, ?, ?, ?, ?)`).run(template.title, 'Ежедневный чек-лист', parseDeadline(`${date}T${template.time}`, offset), claimed ? template.assigned_to : members[0].id, actor.id, template.department_id, claimed, template.id, date, template.require_review, checklist)
       if (result.changes) {
         audit(Number(result.lastInsertRowid), actor.id, 'Создана по ежедневному чек-листу', template.title)
         const recipients = claimed ? [template.assigned_to] : members.map(person => person.id)
@@ -383,7 +395,7 @@ export function runRecurring(now = Date.now()) {
       for (const id of new Set(recipients)) {
         if (!getPerson(id)?.is_active) continue
         const deadline = Number(task.deadline)
-        const start = task.reminder_hours === null ? Math.floor((deadline + 10800000) / 86400000) * 86400000 - 86400000 + 9 * 3600000 : deadline - task.reminder_hours * 3600000
+        const start = task.reminder_hours === null ? Math.floor((deadline + offset * 60000) / 86400000) * 86400000 - 86400000 + 12 * 3600000 - offset * 60000 : deadline - task.reminder_hours * 3600000
         if (now < start) continue
         const slot = Math.floor((now - start) / (4 * 3600000))
         notify(id, `${deadline < now ? 'Просрочена задача' : 'Напоминание о сроке'}: ${task.title}`, `reminder:${task.id}:${deadline}:${id}:${task.reminder_hours ?? 'previous-day'}:${slot}`)
@@ -405,12 +417,21 @@ export function snapshot(user: Person) {
     return { ...task, checklist: checklist_items ? taskChecklist(row) : undefined }
   })
   const ids = new Set(tasks.map(task => task.id))
-  const people = (db.prepare('SELECT id FROM users WHERE is_active = 1').all() as { id: number }[]).map(row => getPerson(row.id)!).filter(person => user.is_superadmin || person.id === user.id || tasks.some(task => task.created_by === person.id) || canAssignTask(user, person.id) || person.manager_id === user.manager_id && user.manager_id !== null || getDepartment(user)?.id && getDepartment(user)?.id === getDepartment(person)?.id)
+  const taskPeople = new Set(tasks.flatMap(task => [task.created_by, task.assigned_to]))
+  const people = (db.prepare('SELECT id FROM users WHERE is_active = 1').all() as { id: number }[]).flatMap(({ id }) => {
+    const person = getPerson(id)!
+    const department = getDepartment(person)
+    const taskAssignable = canCreateTaskFor(user, person, department)
+    const teammate = person.manager_id === user.manager_id && user.manager_id !== null || departmentId !== undefined && department?.id === departmentId
+    if (!taskAssignable && id !== user.id && !teammate && !taskPeople.has(id)) return []
+    return [{ id, name: person.name, is_superadmin: person.is_superadmin, assignable: canAssignTask(user, id), taskAssignable, department: department?.id ?? null }]
+  })
   return {
+    timeZoneOffset: getQuietHours().timezone_offset,
     user: { ...user, manager, can_publish_notices: canPublish, can_delegate_freely: canDelegateFreely(departmentId) },
     noticeDepartments: canPublish ? db.prepare('SELECT id, name FROM departments ORDER BY name').all() as { id: number; name: string }[] : [],
     tasks,
-    people: people.map(person => ({ id: person.id, name: person.name, is_superadmin: person.is_superadmin, assignable: canAssignTask(user, person.id), department: getDepartment(person)?.id ?? null })),
+    people,
     departments: (db.prepare('SELECT * FROM departments').all() as { id: number; name: string }[]).filter(department => user.is_superadmin || getDepartment(user)?.id === department.id).map(department => ({ ...department, assignable: managesDepartment(user, department.id) })),
     events: (db.prepare('SELECT e.id, e.task_id, e.actor_id, u.name, e.action, e.comment, e.photo IS NOT NULL AS has_photo, e.created_at FROM task_events e JOIN users u ON e.actor_id = u.id ORDER BY e.id DESC').all() as { task_id: number }[]).filter(event => ids.has(event.task_id)),
     notices,

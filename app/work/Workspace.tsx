@@ -4,11 +4,13 @@ import { ArrowRight, Bell, BellRing, CalendarDays, Check, CheckCircle2, ChevronD
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type TouchEvent as ReactTouchEvent } from 'react'
 import { clearLocal, readLocal, writeLocal, changeQueue, type Pending } from './storage'
 import TaskCalendar from './TaskCalendar'
+import TaskPriority, { PriorityField } from './TaskPriority'
 import { projectTasks } from './projection'
 import { taskState } from './task-state'
 import { ChecklistFields, ChecklistProgress, PhotoField, RecipientFields, ResultForm } from './Controls'
 import { readPhoto } from './photo'
 import { assignableEmployee, taskLinkIntent } from './links'
+import { defaultTimeZoneOffset, localDateTime, timeZoneLabel } from '../dates'
 import type { snapshot, Task } from '../operations'
 
 type Data = Omit<ReturnType<typeof snapshot>, 'events' | 'acknowledgements' | 'shifts' | 'templates' | 'handovers' | 'notifications'> & {
@@ -19,10 +21,10 @@ type Data = Omit<ReturnType<typeof snapshot>, 'events' | 'acknowledgements' | 's
   handovers: { id: number; task_id: number; from_id: number; to_id: number; from_name: string; to_name: string; note: string; accepted_at: number | null }[]
   notifications: { id: number; message: string; created_at: number; read_at: number | null }[]
 }
-const date = (value: number | string) => typeof value === 'number' ? new Date(value).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', dateStyle: 'short', timeStyle: 'short' }) : value
 const primaryTabs = ['Задачи', 'Смены', 'Объявления']
 const moreTabs = ['Передача', 'Отделы', 'История']
-const actionLabels: Record<string, string> = { superadmin: 'Изменить права главного администратора', initiative: 'Создать инициативу', edit: 'Изменить задачу', delete: 'Удалить задачу', requestDelete: 'Попросить удалить', denyDelete: 'Отклонить удаление', reschedule: 'Изменить срок', accept: 'Принять', complete: 'Завершить', checkItem: 'Отметить пункт чек-листа', problem: 'Проблема', approve: 'Подтвердить', reject: 'Вернуть', takeover: 'Принять передачу', handover: 'Передать', delegate: 'Передать без подтверждения', create: 'Создать задачу', ack: 'Ознакомлен', publish: 'Опубликовать', departmentPublishing: 'Изменить право публикации отдела', editNotice: 'Редактировать объявление', template: 'Создать чек-лист', editTemplate: 'Изменить чек-лист', deleteTemplate: 'Удалить чек-лист', deleteNotice: 'Удалить объявление', shift: 'Создать смену', closeShift: 'Закрыть смену', cancelHandover: 'Отменить передачу', toggleTemplate: 'Изменить расписание', read: 'Прочитать' }
+const isTaskCreation = (kind: string) => kind === 'create' || kind === 'initiative'
+const actionLabels: Record<string, string> = { superadmin: 'Изменить права главного администратора', initiative: 'Создать инициативу', edit: 'Изменить задачу', delete: 'Удалить задачу', requestDelete: 'Попросить удалить', denyDelete: 'Отклонить удаление', reschedule: 'Изменить срок', accept: 'Принять', complete: 'Завершить', checkItem: 'Отметить пункт чек-листа', problem: 'Проблема', approve: 'Подтвердить', reject: 'Вернуть', takeover: 'Принять передачу', handover: 'Передать', delegate: 'Передать без подтверждения', create: 'Создать задачу', ack: 'Ознакомлен', publish: 'Опубликовать', departmentPublishing: 'Изменить право публикации отдела', departmentDelegation: 'Изменить право делегации отдела', departmentTaskIntake: 'Изменить приём задач отделом', quietHours: 'Изменить тихие часы', editNotice: 'Редактировать объявление', template: 'Создать чек-лист', editTemplate: 'Изменить чек-лист', deleteTemplate: 'Удалить чек-лист', deleteNotice: 'Удалить объявление', shift: 'Создать смену', closeShift: 'Закрыть смену', cancelHandover: 'Отменить передачу', toggleTemplate: 'Изменить расписание', read: 'Прочитать' }
 
 function NoticeFields({ notice }: { notice?: Data['notices'][number] }) {
   return <>
@@ -93,7 +95,7 @@ function SwipeTaskRow({ task, meta, state, onOpen, onComplete }: { task: Task; m
     <div className='swipe-more'><button type='button' tabIndex={offset < 0 ? 0 : -1} onClick={() => { setOffset(0); onOpen() }}>Подробнее<ArrowRight size={16} /></button></div>
     <button className='work-task-summary' style={{ transform: `translate3d(${offset}px, 0, 0)` }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={event => { if (start.current?.id !== event.pointerId) return; start.current = null; dragging.current = false; setOffset(0) }} onClick={event => { if (event.detail && suppressClick.current) { suppressClick.current = false; return } setOffset(0); onOpen() }}>
       <span className={task.workflow === 'выполнена' ? 'task-check completed' : 'task-check'} aria-hidden='true'>{task.workflow === 'выполнена' && <Check size={14} />}</span>
-      <span className='work-summary-content'><span className='work-summary-top'><strong>{task.title}</strong></span><span className='work-summary-meta'>{meta}</span>{task.checklist?.length ? <ChecklistProgress items={task.checklist} /> : <span className='work-summary-description'>{task.description}</span>}</span>
+      <span className='work-summary-content'><TaskPriority priority={task.priority} /><span className='work-summary-top'><strong>{task.title}</strong></span><span className='work-summary-meta'>{meta}</span>{task.checklist?.length ? <ChecklistProgress items={task.checklist} /> : <span className='work-summary-description'>{task.description}</span>}</span>
       <span className={state === 'просрочена' ? 'work-row-status urgent' : 'work-row-status'} data-task-state={state} title={state === 'просрочена' ? `${task.workflow} · Просрочена` : task.workflow}><i /><span>{task.workflow}</span></span>
     </button>
   </div>
@@ -147,7 +149,7 @@ export default function Workspace() {
   const [view, setView] = useState('Список')
   const [selectedTask, setSelectedTask] = useState<number | string | null>(null)
   const [message, setMessage] = useState('Загрузка…')
-  const [toastVisible, setToastVisible] = useState(false)
+  const [toast, setToast] = useState<{ message: string; tone?: 'success' | 'error' } | null>(null)
   const [pending, setPending] = useState<Pending[]>([])
   const [busy, setBusy] = useState(false)
   const [sessionExpired, setSessionExpired] = useState(false)
@@ -167,6 +169,7 @@ export default function Workspace() {
   const syncing = useRef(false)
   const syncAgain = useRef(false)
   const sending = useRef<string | null>(null)
+  const lastRejectedCreation = useRef<string | null>(null)
   const state = useRef<Data | null>(null)
   const pullStart = useRef<{ x: number; y: number } | null>(null)
 
@@ -203,13 +206,15 @@ export default function Workspace() {
           }
           const queue = await readLocal<Pending[]>('queue') || []
           const accepted = new Set<string>()
+          let created = 0
           let rejected: { id: string; message: string } | null = null
           for (const operation of queue) {
             if (operation.userId !== next.user.id) break
             sending.current = operation.id
             const queued = await readLocal<Pending[]>('queue')
             if (!queued?.some(item => item.id === operation.id)) continue
-            const response = await fetch('/api/work', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(operation) })
+            const payload = operation.timeZoneOffset === undefined && ('deadline' in operation || operation.kind === 'shift') ? { ...operation, timeZoneOffset: defaultTimeZoneOffset } : operation
+            const response = await fetch('/api/work', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
             checkSession(response)
             if (!response.ok) {
               if (response.status < 500) {
@@ -219,6 +224,7 @@ export default function Workspace() {
               break
             }
             accepted.add(operation.id)
+            if (isTaskCreation(operation.kind)) created++
           }
           if (accepted.size) {
             const updated = await fetchSnapshot()
@@ -232,6 +238,10 @@ export default function Workspace() {
           setPending(remaining)
           setQueueError(rejected)
           setNow(Date.now())
+          if (rejected && rejected.id !== lastRejectedCreation.current && queue.some(item => item.id === rejected.id && isTaskCreation(item.kind))) {
+            lastRejectedCreation.current = rejected.id
+            setToast({ message: rejected.message, tone: 'error' })
+          } else if (created) setToast({ message: created === 1 ? 'Задача успешно создана' : 'Задачи успешно созданы', tone: 'success' })
         } catch (error) {
           if (!state.current) setMessage(!navigator.onLine ? 'Нет сети и сохранённых данных.' : error instanceof Error ? error.message : 'Не удалось загрузить данные.')
         } finally { sending.current = null }
@@ -263,7 +273,11 @@ export default function Workspace() {
         if (cached) { state.current = cached; setData(cached) }
         setPending(await readLocal<Pending[]>('queue') || [])
         await sync()
-      } catch { setMessage('Хранилище устройства недоступно. Разрешите сохранение данных в браузере.'); setToastVisible(true) }
+      } catch {
+        const error = 'Хранилище устройства недоступно. Разрешите сохранение данных в браузере.'
+        setMessage(error)
+        setToast({ message: error, tone: 'error' })
+      }
     }
     void start()
     const timer = setInterval(() => { if (document.visibilityState === 'visible') { setNow(Date.now()); void sync() } }, 15000)
@@ -287,10 +301,10 @@ export default function Workspace() {
   }, [sync])
 
   useEffect(() => {
-    if (!toastVisible || /не |ошиб|недоступ|укажите|заполните|нужн|сессия/i.test(message)) return
-    const timer = setTimeout(() => setToastVisible(false), 4500)
+    if (!toast || toast.tone === 'error') return
+    const timer = setTimeout(() => setToast(null), toast.tone === 'success' ? 2400 : 4500)
     return () => clearTimeout(timer)
-  }, [message, toastVisible])
+  }, [toast])
 
   useEffect(() => {
     if (selectedTask === null && !createOpen) return
@@ -324,12 +338,16 @@ export default function Workspace() {
       if (file instanceof File && file.size) fields.photo = await readPhoto(file)
       const localTask = serverData?.tasks.find(task => task.id === extra.task && task.id < 0)
       if (state.current?.user.id !== userId) return
-      const operation = { ...fields, ...extra, ...(localTask ? { taskOperation: localTask.client_id } : {}), id: crypto.randomUUID(), kind, userId } as Pending
+      const timeZoneOffset = fields.deadline !== undefined || kind === 'shift' ? serverData?.timeZoneOffset ?? defaultTimeZoneOffset : undefined
+      const operation = { timeZoneOffset, ...fields, ...extra, ...(localTask ? { taskOperation: localTask.client_id } : {}), id: crypto.randomUUID(), kind, userId } as Pending
       setPending(await changeQueue(queue => [...queue, operation]))
+      if (isTaskCreation(kind)) {
+        setCreateOpen(false)
+        setToast(navigator.onLine ? null : { message: 'Задача сохранена на устройстве' })
+      }
       if (navigator.onLine) void sync(true)
     } catch (error) {
-      setMessage(error instanceof DOMException ? 'Не удалось сохранить действие. Проверьте доступное место и разрешения браузера.' : error instanceof Error ? error.message : 'Не удалось сохранить действие на устройстве')
-      setToastVisible(true)
+      setToast({ message: error instanceof DOMException ? 'Не удалось сохранить действие. Проверьте доступное место и разрешения браузера.' : error instanceof Error ? error.message : 'Не удалось сохранить действие на устройстве', tone: 'error' })
     } finally { saveLock.current = false; setBusy(false) }
   }
 
@@ -337,8 +355,7 @@ export default function Workspace() {
     if (sending.current === id) return
     setPending(await changeQueue(queue => queue.filter(item => item.id !== id)))
     setQueueError(error => error?.id === id ? null : error)
-    setMessage('Действие удалено из очереди. Можно повторить его с актуальными данными.')
-    setToastVisible(true)
+    setToast({ message: 'Действие удалено из очереди. Можно повторить его с актуальными данными.' })
   }
 
   const data = serverData ? { ...serverData, tasks: projectTasks(serverData.tasks, pending, serverData.user.id) } : null
@@ -353,15 +370,18 @@ export default function Workspace() {
       const subscription = await registration.pushManager.getSubscription() || await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
       const response = await fetch('/api/work', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'subscribe', userId: data.user.id, subscription: subscription.toJSON() }) })
       if (!response.ok) throw new Error('Не удалось сохранить подписку')
-      setMessage('Push-уведомления включены')
-      setToastVisible(true)
-    } catch (error) { setMessage(error instanceof Error ? error.message : 'Не удалось включить уведомления'); setToastVisible(true) }
+      setToast({ message: 'Push-уведомления включены' })
+    } catch (error) { setToast({ message: error instanceof Error ? error.message : 'Не удалось включить уведомления', tone: 'error' }) }
   }
 
   const send = (kind: string, extra: Record<string, unknown>) => void submit(kind, new FormData(), extra)
   if (!data) return <div className='section-page'><h1>Рабочая смена</h1><p role='status'>{message}</p><a href='/login'>Войти в аккаунт</a><button onClick={() => void sync()}>Повторить загрузку</button></div>
+  const offset = data.timeZoneOffset ?? defaultTimeZoneOffset
+  const zone = timeZoneLabel(offset)
+  const date = (value: number | string) => typeof value === 'number' ? new Date(value + offset * 60000).toLocaleString('ru-RU', { timeZone: 'UTC', dateStyle: 'short', timeStyle: 'short' }) : value
   const manager = data.user.manager
-  const activeCreateKind = manager ? createKind : 'initiative'
+  const canCreateForOthers = manager || data.people.some(person => person.taskAssignable ?? person.assignable)
+  const activeCreateKind = canCreateForOthers ? createKind : 'initiative'
   const names = (id: number) => data.people.find(person => person.id === id)?.name || `Сотрудник №${id}`
   const currentTime = now || data.generatedAt
   const stateOf = (task: Task) => taskState(task, currentTime)
@@ -377,7 +397,7 @@ export default function Workspace() {
   }
 
   function openCreate() {
-    setCreateKind(manager ? 'create' : 'initiative')
+    setCreateKind(canCreateForOthers ? 'create' : 'initiative')
     setCreateEmployee(filteredEmployee?.id ?? null)
     setCreateOpen(true)
   }
@@ -441,8 +461,8 @@ export default function Workspace() {
         {owner && task.workflow === 'новая' && <small>Примите задачу, чтобы отмечать пункты.</small>}
         {owner && ['в работе', 'проблема'].includes(task.workflow) && task.checklist.some(item => !item.checked) && <small>Чтобы завершить задачу, отметьте все пункты.</small>}
       </fieldset>}
-      <div className='work-facts'><span><Clock3 size={15} />{date(task.deadline)}</span><span className='work-priority' data-priority={task.priority} title={`Приоритет: ${task.priority}`}><span className='sr-only'>Приоритет:</span> {task.priority}</span><span>{[data!.departments.find(item => item.id === task.department_id)?.name, task.claimed ? names(task.assigned_to) : 'Без ответственного'].filter(Boolean).join(' · ')}</span></div>
-      {task.require_comment || task.require_photo || task.require_review ? <p className='work-requirements'>Для результата: {[task.require_comment && 'комментарий', task.require_photo && 'фотография', task.require_review && 'проверка руководителем'].filter(Boolean).join(', ')}</p> : null}
+      <div className='work-facts'><span><Clock3 size={15} />{date(task.deadline)}</span><TaskPriority priority={task.priority} /><span>{[data!.departments.find(item => item.id === task.department_id)?.name, task.claimed ? names(task.assigned_to) : 'Без ответственного'].filter(Boolean).join(' · ')}</span></div>
+      {task.require_comment || task.require_photo || task.require_review ? <p className='work-requirements'>Для результата: {[task.require_comment && 'комментарий', task.require_photo && 'фотография', task.require_review && 'проверка результата'].filter(Boolean).join(', ')}</p> : null}
       {queued && <p className='work-queued' role='status'>Изменения ещё не отправлены</p>}
       {typeof task.deadline === 'string' && <p role='alert'>Руководителю нужно указать точную дату для расчёта просрочки.</p>}
       {photos.length > 0 && <div className='work-attachments' aria-label='Фотографии задачи'>{photos.map(event => <a href={`/api/photos/${event.id}`} target='_blank' rel='noreferrer' key={event.id}><img src={`/api/photos/${event.id}`} alt={event.action} loading='lazy' /><span><ImagePlus size={14} />{event.action}</span></a>)}</div>}
@@ -451,8 +471,8 @@ export default function Workspace() {
         <div className='work-task-actions'><fieldset disabled={busy}>
           {task.workflow === 'новая' && (owner || !task.claimed && data!.departments.some(item => item.id === task.department_id)) ? <button className='work-main-action' onClick={() => send('accept', { task: task.id, version: task.version })}>Принять в работу<ArrowRight size={17} /></button> : null}
           {(owner && task.workflow !== 'выполнена' && !(task.checklist?.length && task.workflow === 'новая') || reviewer && task.workflow === 'на проверке') ? <section className='work-result-panel'><h3>{reviewer && task.workflow === 'на проверке' ? 'Проверка результата' : 'Результат или проблема'}</h3><ResultForm task={task} owner={Boolean(owner)} reviewer={Boolean(reviewer)} busy={busy} onSubmit={submit} /></section> : null}
-          {editable && <details><summary>Изменить задачу</summary><form className='work-form' action={form => submit('edit', form, { task: task.id, version: task.version })}><label>Название<input name='title' required maxLength={200} defaultValue={task.title} /></label><label>Описание<textarea name='description' required maxLength={4000} defaultValue={task.description} /></label><label>Срок (МСК)<input type='datetime-local' name='deadline' required defaultValue={typeof task.deadline === 'number' ? new Date(task.deadline + 10800000).toISOString().slice(0, 16) : ''} /></label>{reminderField(task.reminder_hours)}<label>Приоритет<select name='priority' defaultValue={task.priority}><option>низкий</option><option>средний</option><option>высокий</option></select></label><button>Сохранить задачу</button></form></details>}
-          {editable && <details><summary>Перенести срок</summary><form className='work-form' action={form => submit('reschedule', form, { task: task.id, version: task.version })}><label>Новый срок (МСК)<input type='datetime-local' name='deadline' required /></label><label>Причина<textarea name='comment' required /></label><button>Сохранить срок</button></form></details>}
+          {editable && <details><summary>Изменить задачу</summary><form className='work-form' action={form => submit('edit', form, { task: task.id, version: task.version })}><label>Название<input name='title' required maxLength={200} defaultValue={task.title} /></label><label>Описание<textarea name='description' required maxLength={4000} defaultValue={task.description} /></label><label>Срок ({zone})<input type='datetime-local' name='deadline' required key={offset} defaultValue={typeof task.deadline === 'number' ? localDateTime(task.deadline, offset).slice(0, 16) : ''} /></label>{reminderField(task.reminder_hours)}<PriorityField priority={task.priority} /><button>Сохранить задачу</button></form></details>}
+          {editable && <details><summary>Перенести срок</summary><form className='work-form' action={form => submit('reschedule', form, { task: task.id, version: task.version })}><label>Новый срок ({zone})<input type='datetime-local' name='deadline' required /></label><label>Причина<textarea name='comment' required /></label><button>Сохранить срок</button></form></details>}
           {Boolean(task.deletion_requested) && <div className='work-handover'><p>Запрошено удаление. Причина указана в истории.</p>{editable && <form className='work-form' action={form => submit('denyDelete', form, { task: task.id, version: task.version })}><label>Причина отказа<textarea name='comment' required /></label><button>Отклонить запрос</button></form>}</div>}
           {owner && !editable && !task.deletion_requested && <details><summary>Попросить автора удалить</summary><form className='work-form' action={form => submit('requestDelete', form, { task: task.id, version: task.version })}><label>Причина<textarea name='comment' required maxLength={4000} /></label><button>Отправить запрос</button></form></details>}
           {delegationTargets.length > 0 && <details><summary>Передать без подтверждения</summary><form className='work-form' action={form => submit('delegate', form, { task: task.id, version: task.version })}><label>Новый ответственный<select name='employee' required defaultValue=''><option value=''>Выберите сотрудника отдела</option>{delegationTargets.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><label>Что осталось сделать<textarea name='comment' required maxLength={4000} /></label><button>Передать задачу</button></form></details>}
@@ -464,7 +484,7 @@ export default function Workspace() {
     </article>
   }
 
-  const requirements = <div className='work-checks'><label><input type='checkbox' name='require_comment' /> Нужен комментарий</label><label><input type='checkbox' name='require_photo' /> Нужна фотография</label><label><input type='checkbox' name='require_review' /> Проверка руководителем</label></div>
+  const requirements = <div className='work-checks'><label><input type='checkbox' name='require_comment' /> Нужен комментарий</label><label><input type='checkbox' name='require_photo' /> Нужна фотография</label><label><input type='checkbox' name='require_review' /> Проверка результата</label></div>
 
   return <div key={data.user.id} className='section-page work-page' onTouchStart={onPullStart} onTouchMove={onPullMove} onTouchEnd={onPullEnd} onTouchCancel={onPullEnd}>
     {(pull > 0 || refreshing) && <div className={refreshing ? 'work-pull refreshing' : 'work-pull'} role='status' style={{ opacity: refreshing ? 1 : Math.min(1, pull / 40), transform: `translateX(-50%) translateY(${refreshing ? 0 : Math.max(-20, pull - 48)}px)` }}><RefreshCw size={15} /><span>{refreshing ? 'Обновляем…' : pull > 52 ? 'Отпустите для обновления' : 'Потяните для обновления'}</span></div>}
@@ -474,17 +494,17 @@ export default function Workspace() {
       <div className='work-section-heading'><div><h2>Задачи <span>{shownTasks.length}</span></h2></div><div className='view-switch' aria-label='Вид задач'><button className={view === 'Список' ? 'selected' : ''} aria-pressed={view === 'Список'} onClick={() => setView('Список')}><List size={17} /><span>Список</span></button><button className={view === 'Календарь' ? 'selected' : ''} aria-pressed={view === 'Календарь'} onClick={() => setView('Календарь')}><CalendarDays size={17} /><span>Календарь</span></button></div></div>
       <div className='work-filters'><div className='filter-chips' aria-label='Фильтр задач'>{[{ value: 'active', label: 'Незавершённые' }, { value: 'mine', label: 'Мои' }, { value: 'overdue', label: 'Просроченные' }, { value: 'review', label: 'На проверке' }, { value: 'all', label: 'Все' }].map(item => <button key={item.value} className={filter === item.value ? 'filter-chip selected' : 'filter-chip'} aria-pressed={filter === item.value} onClick={() => setFilter(item.value)}>{item.label}</button>)}</div><div className='department-filter'><button className={department ? 'filter-chip selected' : 'filter-chip'} aria-expanded={departmentMenu} onClick={() => setDepartmentMenu(!departmentMenu)} onContextMenu={event => { event.preventDefault(); haptic(); setDepartmentMenu(true) }}>{department ? data.departments.find(item => item.id === Number(department))?.name : 'Все отделы'}<ChevronDown size={14} /></button>{departmentMenu && <><button className='menu-dismiss' aria-label='Закрыть выбор отдела' onClick={() => setDepartmentMenu(false)} /><div className='filter-menu'><button className={!department ? 'selected' : ''} onClick={() => { setDepartment(''); setDepartmentMenu(false) }}>Все отделы</button>{data.departments.map(item => <button className={department === String(item.id) ? 'selected' : ''} key={item.id} onClick={() => { setDepartment(String(item.id)); setDepartmentMenu(false) }}>{item.name}</button>)}</div></>}</div></div>
       {filteredEmployee && <div><button type='button' className='filter-chip selected' onClick={() => setEmployeeFilter(null)} aria-label={`Сбросить фильтр по сотруднику: ${filteredEmployee.name}`}><Users size={15} />{filteredEmployee.name}<X size={15} /></button></div>}
-      {view === 'Календарь' ? <TaskCalendar tasks={shownTasks} today={currentTime} onSelect={openTask} renderTask={task => taskCard(task, true)} /> : data.user.is_superadmin ? [...data.departments, { id: 0, name: 'Без отдела / Личные инициативы', assignable: false }].map(group => {
+      {view === 'Календарь' ? <TaskCalendar tasks={shownTasks} today={currentTime} offset={offset} onSelect={openTask} renderTask={task => taskCard(task, true)} /> : data.user.is_superadmin ? [...data.departments, { id: 0, name: 'Без отдела / Личные инициативы', assignable: false }].map(group => {
         const tasks = shownTasks.filter(task => (task.initiative ? 0 : task.department_id || data.people.find(person => person.id === task.assigned_to)?.department || 0) === group.id)
         return tasks.length ? <section className='work-task-group' key={group.id}><h2>{group.name}<span>{tasks.length}</span></h2><div className='work-task-list'>{tasks.map(taskSummary)}</div></section> : null
       }) : <div className='work-task-list'>{shownTasks.map(taskSummary)}</div>}{!shownTasks.length && <div className='work-empty'><CheckCircle2 size={28} /><h3>Нет задач по этому фильтру</h3><button onClick={openCreate}><Plus size={17} />Создать задачу</button></div>}
     </>}
     {tab === 'Задачи' && shownTasks.length > 0 && <button className='work-fab' onClick={openCreate} aria-label='Создать задачу'><Plus size={23} /><span>Новая задача</span></button>}
     {tab === 'Смены' && <>
-      {manager && <details className='content-card work-create'><summary><Plus size={17} />Запланировать смену</summary><form className='work-form' action={form => submit('shift', form)}><fieldset disabled={busy}><label>Название<input name='title' required maxLength={200} placeholder='Утренняя смена' /></label><label>Ответственный<select name='employee' required><option value=''>Выберите</option>{data.people.filter(person => person.assignable).map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><label>Начало (МСК)<input name='start' type='datetime-local' required /></label><label>Окончание (МСК)<input name='end' type='datetime-local' required /></label><button>Создать смену</button></fieldset></form></details>}
+      {manager && <details className='content-card work-create'><summary><Plus size={17} />Запланировать смену</summary><form className='work-form' action={form => submit('shift', form)}><fieldset disabled={busy}><label>Название<input name='title' required maxLength={200} placeholder='Утренняя смена' /></label><label>Ответственный<select name='employee' required><option value=''>Выберите</option>{data.people.filter(person => person.assignable).map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><label>Начало ({zone})<input name='start' type='datetime-local' required /></label><label>Окончание ({zone})<input name='end' type='datetime-local' required /></label><button>Создать смену</button></fieldset></form></details>}
       <div className='work-card-grid'>{data.shifts.map(shift => <article key={shift.id} className='content-card'><div className='card-title-row'><h2>{shift.title}</h2><span className='work-status'>{shift.closed_at ? 'Закрыта' : 'Открыта'}</span></div><p className='card-meta'><span><Clock3 size={14} />{date(shift.starts_at)} — {date(shift.ends_at)}</span><span><Users size={14} />{names(shift.owner_id)}</span></p>{data.tasks.filter(task => task.shift_id === shift.id).map(task => <button className='secondary work-linked-task' key={task.client_id ?? task.id} onClick={() => openTask(task.id)}>{task.title}<ChevronRight size={15} /></button>)}{!shift.closed_at && (data.user.is_superadmin || shift.owner_id === data.user.id || shift.created_by === data.user.id) && <button disabled={busy} onClick={() => send('closeShift', { shift: shift.id })}>Закрыть смену</button>}</article>)}</div>
       {!data.shifts.length && <p>Смены ещё не запланированы.</p>}
-      {manager && <details className='content-card work-create'><summary><Plus size={17} />Ежедневный чек-лист</summary><form className='work-form' action={form => submit('template', form)}><fieldset disabled={busy}><RecipientFields people={data.people} departments={data.departments} /><label>Название<input name='title' required placeholder='Открытие зала / Подготовка кухни / Уборка / Закрытие' maxLength={200} pattern={String.raw`.*\S.*`} title='Введите название процедуры' /></label><ChecklistFields /><label>До (МСК)<input name='time' type='time' required /></label><label><input type='checkbox' name='require_review' /> Проверка руководителем</label><button>Сохранить чек-лист</button></fieldset></form></details>}
+      {manager && <details className='content-card work-create'><summary><Plus size={17} />Ежедневный чек-лист</summary><form className='work-form' action={form => submit('template', form)}><fieldset disabled={busy}><RecipientFields people={data.people} departments={data.departments} /><label>Название<input name='title' required placeholder='Открытие зала / Подготовка кухни / Уборка / Закрытие' maxLength={200} pattern={String.raw`.*\S.*`} title='Введите название процедуры' /></label><ChecklistFields /><label>До ({zone})<input name='time' type='time' required /></label><label><input type='checkbox' name='require_review' /> Проверка руководителем</label><button>Сохранить чек-лист</button></fieldset></form></details>}
       {data.templates.map(template => {
         const items = Array.isArray(template.items) ? template.items : template.items.split('\n').filter(Boolean)
         const queued = pending.some(item => item.template === template.id)
@@ -499,7 +519,7 @@ export default function Workspace() {
               <fieldset disabled={busy}>
                 <label>Название<input name='title' defaultValue={template.title} required maxLength={200} pattern={String.raw`.*\S.*`} /></label>
                 <ChecklistFields initial={items.length ? items : ['']} />
-                <label>До (МСК)<input name='time' type='time' defaultValue={template.time} required /></label>
+                <label>До ({zone})<input name='time' type='time' defaultValue={template.time} required /></label>
                 <label><input type='checkbox' name='require_review' defaultChecked={Boolean(template.require_review)} /> Проверка руководителем</label>
                 <button>Сохранить изменения</button>
               </fieldset>
@@ -518,8 +538,7 @@ export default function Workspace() {
         const form = new FormData(event.currentTarget)
         if (form.get('audience') !== 'departments' || form.has('notice_department')) return
         event.preventDefault()
-        setMessage('Выберите хотя бы один отдел')
-        setToastVisible(true)
+        setToast({ message: 'Выберите хотя бы один отдел', tone: 'error' })
       }} action={form => submit('publish', form)}><fieldset disabled={busy}><NoticeFields /><NoticeAudience departments={data.noticeDepartments ?? []} /><button>Опубликовать</button></fieldset></form></details>}
       <div className='work-card-grid'>{data.notices.map(notice => {
         const editingPending = pending.some(item => (item.kind === 'editNotice' || item.kind === 'deleteNotice') && item.notice === notice.id)
@@ -554,21 +573,21 @@ export default function Workspace() {
       <section className='task-dialog create-dialog' role='dialog' aria-modal='true' aria-labelledby='create-dialog-title'>
         <span className='sheet-handle' aria-hidden='true' /><button className='task-dialog-close icon-button' aria-label='Закрыть создание задачи' onClick={() => setCreateOpen(false)}><X size={21} /></button>
         <div className='work-section-heading'><div><h2 id='create-dialog-title'>Новая задача</h2></div></div>
-        <div className='segmented-control create-kind' aria-label='Тип задачи'><button type='button' className={activeCreateKind === 'initiative' ? 'selected' : ''} aria-pressed={activeCreateKind === 'initiative'} onClick={() => setCreateKind('initiative')}>Личная инициатива</button>{manager && <button type='button' className={activeCreateKind === 'create' ? 'selected' : ''} aria-pressed={activeCreateKind === 'create'} onClick={() => setCreateKind('create')}>Назначить команде</button>}</div>
+        {canCreateForOthers && <div className='segmented-control create-kind' aria-label='Тип задачи'><button type='button' className={activeCreateKind === 'initiative' ? 'selected' : ''} aria-pressed={activeCreateKind === 'initiative'} onClick={() => setCreateKind('initiative')}>Личная инициатива</button><button type='button' className={activeCreateKind === 'create' ? 'selected' : ''} aria-pressed={activeCreateKind === 'create'} onClick={() => setCreateKind('create')}>Назначить задачу</button></div>}
         {activeCreateKind === 'initiative' && <p className='create-intro'>Видна только вам.</p>}
-        <form key={activeCreateKind} className='work-form' action={form => submit(activeCreateKind, form)}><fieldset disabled={busy}>
-          {activeCreateKind === 'create' && <RecipientFields people={data.people} departments={data.departments} employee={createEmployee} />}
+        <form key={activeCreateKind} className='work-form' onSubmit={event => { event.preventDefault(); void submit(activeCreateKind, new FormData(event.currentTarget)) }}><fieldset disabled={busy}>
+          {activeCreateKind === 'create' && <RecipientFields people={data.people} departments={data.departments} employee={createEmployee} task />}
           <label className='create-full'>Название<input name='title' required maxLength={200} /></label>
           <label>Описание<textarea name='description' required maxLength={4000} /></label>
-          <label>Срок (МСК)<input name='deadline' type='datetime-local' required /></label>
+          <label>Срок ({zone})<input name='deadline' type='datetime-local' required /></label>
           {reminderField()}
-          <label>Приоритет<select name='priority' defaultValue='средний'><option>низкий</option><option>средний</option><option>высокий</option></select></label>
+          <PriorityField />
           {activeCreateKind === 'create' && <label>Смена<select name='shift'><option value=''>Без смены</option>{data.shifts.filter(shift => !shift.closed_at && (data.user.is_superadmin || shift.created_by === data.user.id || shift.owner_id === data.user.id)).map(shift => <option key={shift.id} value={shift.id}>{shift.title} · {date(shift.starts_at)}</option>)}</select></label>}
           <PhotoField />{activeCreateKind === 'create' && requirements}<button type='submit'>{activeCreateKind === 'initiative' ? 'Создать инициативу' : 'Назначить задачу'}</button>
         </fieldset></form>
       </section>
     </div>}
     {selected && <div className='task-dialog-backdrop' onMouseDown={event => { if (event.target === event.currentTarget) setSelectedTask(null) }}><section className='task-dialog' role='dialog' aria-modal='true' aria-labelledby='task-dialog-title'><span className='sheet-handle' aria-hidden='true' /><button className='task-dialog-close icon-button' aria-label='Закрыть задачу' onClick={() => setSelectedTask(null)}><X size={21} /></button>{taskCard(selected)}</section></div>}
-    {toastVisible && <div className='work-toast' role={/не |ошиб|недоступ|укажите|заполните|нужн|сессия/i.test(message) ? 'alert' : 'status'}><span>{message}</span>{pending.length > 0 && <button className='secondary' onClick={() => { document.getElementById('sync-queue')?.scrollIntoView({ behavior: 'smooth' }); setToastVisible(false) }}>Очередь</button>}<button className='icon-button' aria-label='Закрыть сообщение' onClick={() => setToastVisible(false)}><X size={17} /></button></div>}
+    {toast && <div className='work-toast' data-tone={toast.tone} role={toast.tone === 'error' ? 'alert' : 'status'}>{toast.tone === 'success' && <CheckCircle2 size={18} aria-hidden='true' />}<span>{toast.message}</span>{toast.tone !== 'success' && pending.length > 0 && <button className='secondary' onClick={() => { const queue = document.querySelector<HTMLDetailsElement>('#sync-queue'); if (queue) { queue.open = true; queue.scrollIntoView({ behavior: 'smooth' }) } setToast(null) }}>Очередь</button>}{toast.tone !== 'success' && <button className='icon-button' aria-label='Закрыть сообщение' onClick={() => setToast(null)}><X size={17} /></button>}</div>}
   </div>
 }

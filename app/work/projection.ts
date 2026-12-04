@@ -1,9 +1,11 @@
+import { defaultTimeZoneOffset, parseDeadline } from '../dates'
 import type { Task } from '../operations'
 import type { Pending } from './storage'
 
 export function projectTasks(tasks: Task[], pending: Pending[], userId: number) {
   const projected = tasks.map(task => ({ ...task }))
   for (const operation of pending.filter(item => item.userId === userId)) {
+    const offset = typeof operation.timeZoneOffset === 'number' ? operation.timeZoneOffset : defaultTimeZoneOffset
     if (operation.kind === 'initiative' || operation.kind === 'create') {
       if (projected.some(task => task.client_id === operation.id)) continue
       projected.unshift({
@@ -11,7 +13,7 @@ export function projectTasks(tasks: Task[], pending: Pending[], userId: number) 
         reminder_hours: operation.reminder_hours === undefined || operation.reminder_hours === 'previous-day' ? null : Number(operation.reminder_hours),
         client_id: operation.id, initiative: Number(operation.kind === 'initiative'), deleted: 0, deletion_requested: 0,
         title: String(operation.title), description: String(operation.description),
-        deadline: Date.parse(`${operation.deadline}:00+03:00`), priority: String(operation.priority || 'средний'),
+        deadline: parseDeadline(operation.deadline, offset) ?? NaN, priority: String(operation.priority || 'средний'),
         assigned_to: operation.kind === 'initiative' ? userId : Number(operation.employee), created_by: userId,
         department_id: Number(operation.department) || null, claimed: operation.department ? 0 : 1,
         version: 0, status: 'новая', workflow: 'новая', shift_id: Number(operation.shift) || null,
@@ -35,7 +37,7 @@ export function projectTasks(tasks: Task[], pending: Pending[], userId: number) 
     if (operation.kind === 'reject') task.workflow = 'в работе'
     if (operation.kind === 'edit' && operation.reminder_hours !== undefined) task.reminder_hours = operation.reminder_hours === 'previous-day' ? null : Number(operation.reminder_hours)
     if (operation.kind === 'edit') { task.title = String(operation.title); task.description = String(operation.description); task.priority = String(operation.priority) }
-    if (operation.kind === 'edit' || operation.kind === 'reschedule') task.deadline = Date.parse(`${operation.deadline}:00+03:00`)
+    if (operation.kind === 'edit' || operation.kind === 'reschedule') task.deadline = parseDeadline(operation.deadline, offset) ?? task.deadline
     if (operation.kind === 'delete') task.deleted = 1
     if (operation.kind === 'requestDelete') task.deletion_requested = 1
     if (operation.kind === 'denyDelete') task.deletion_requested = 0

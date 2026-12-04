@@ -6,12 +6,14 @@ import { mkdtempSync, rmSync, symlinkSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import ts from 'typescript'
-import { randomUUID } from 'node:crypto'
+import { createECDH, randomBytes, randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import https from 'node:https'
 import Database from 'better-sqlite3'
 
 const directory = mkdtempSync(join(tmpdir(), 'sp-planner-test-'))
 process.env.DATA_DIR = join(directory, 'data')
-let db, applyOperation, snapshot, runRecurring, isOverdue, getPerson, taskState
+let db, applyOperation, snapshot, runRecurring, isOverdue, getPerson, taskState, getQuietHours, pushLifetime, deliverNotifications
 let manager, employee, colleague, stranger, department
 const op = (actor, kind, input = {}) => applyOperation(actor, { id: randomUUID(), kind, ...input })
 const task = id => db.prepare('SELECT * FROM tasks WHERE id = ?').get(id)
@@ -21,7 +23,7 @@ function create(extra = {}) {
 }
 function change(actor, kind, id, extra = {}) { op(actor, kind, { task: id, version: task(id).version, ...extra }) }
 before(() => {
-  const program = ts.createProgram(['app/operations/index.ts', 'app/work/projection.ts', 'app/work/task-state.ts'], { outDir: join(directory, 'compiled'), module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true, skipLibCheck: true, strict: true })
+  const program = ts.createProgram(['app/operations/index.ts', 'app/operations/push.ts', 'app/work/projection.ts', 'app/work/task-state.ts'], { outDir: join(directory, 'compiled'), module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true, skipLibCheck: true, strict: true })
   assert.equal(ts.getPreEmitDiagnostics(program).length, 0)
   program.emit()
   symlinkSync(resolve('node_modules'), join(directory, 'node_modules'))
@@ -32,6 +34,10 @@ before(() => {
   runRecurring = operations.runRecurring
   isOverdue = operations.isOverdue
   taskState = require(join(directory, 'compiled/work/task-state.js')).taskState
+  const quietHours = require(join(directory, 'compiled/operations/quiet-hours.js'))
+  getQuietHours = quietHours.getQuietHours
+  pushLifetime = quietHours.pushLifetime
+  deliverNotifications = require(join(directory, 'compiled/operations/push.js')).deliverNotifications
   getPerson = require(join(directory, 'compiled/people/index.js')).getPerson
   department = Number(db.prepare("INSERT INTO departments (name) VALUES ('Зал')").run().lastInsertRowid)
   function person(name, parent, admin = 0, dept = null) {
@@ -106,6 +112,103 @@ test('задача отдела сохраняет выбранного отве
   assert.equal(item.claimed, 1)
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM task_events WHERE task_id = ? AND action = 'Задача создана' AND photo IS NOT NULL").get(item.id).n, 1)
   assert.throws(() => create({ department, employee: stranger.id }), /недоступен/)
+})
+
+test('открытый отдел принимает поручения сотрудников без доступа к другим задачам', () => {
+  const otherTask = create()
+  const fields = { title: 'Починить вытяжку', description: 'Проверить вентилятор', deadline: '2026-11-08T12:00', employee: employee.id }
+  const setting = { department, enabled: true }
+  assert.throws(() => op(stranger, 'create', fields), /Нет права/)
+  assert.throws(() => op(manager, 'departmentTaskIntake', setting), /главный администратор/)
+
+  db.prepare('UPDATE users SET is_superadmin = 1 WHERE id = ?').run(manager.id)
+  try { op(getPerson(manager.id), 'departmentTaskIntake', setting) }
+  finally { db.prepare('UPDATE users SET is_superadmin = 0 WHERE id = ?').run(manager.id) }
+  const person = snapshot(stranger).people.find(person => person.id === employee.id)
+  assert.equal(person.taskAssignable, true)
+  assert.equal(person.assignable, false)
+  assert.equal(snapshot(stranger).people.find(person => person.id === manager.id).taskAssignable, true)
+  assert.equal(snapshot(stranger).tasks.some(item => item.id === otherTask.id), false)
+  assert.throws(() => change(stranger, 'accept', otherTask.id), /недоступна/)
+  assert.throws(() => op(stranger, 'create', { ...fields, department }), /Нет права/)
+  assert.throws(() => op(stranger, 'shift', { ...fields, start: '2026-11-08T08:00', end: '2026-11-08T16:00' }), /ответственного/)
+  assert.throws(() => op(stranger, 'template', { ...fields, items: ['Проверить'], time: '10:00' }), /Нет права/)
+  op(stranger, 'create', { ...fields, require_review: true })
+  const created = snapshot(stranger).tasks.find(task => task.title === fields.title)
+  assert.equal(created.assigned_to, employee.id)
+  assert.equal(created.department_id, null)
+  assert.equal(snapshot(employee).tasks.some(item => item.id === created.id), true)
+  change(employee, 'accept', created.id)
+  change(employee, 'complete', created.id)
+  change(stranger, 'approve', created.id)
+  assert.equal(task(created.id).workflow, 'выполнена')
+
+  db.prepare('UPDATE users SET is_active = 0 WHERE id = ?').run(employee.id)
+  try { assert.throws(() => op(stranger, 'create', fields), /Нет права/) }
+  finally { db.prepare('UPDATE users SET is_active = 1 WHERE id = ?').run(employee.id) }
+  db.prepare('UPDATE users SET is_superadmin = 1 WHERE id = ?').run(manager.id)
+  try { op(getPerson(manager.id), 'departmentTaskIntake', { ...setting, enabled: false }) }
+  finally { db.prepare('UPDATE users SET is_superadmin = 0 WHERE id = ?').run(manager.id) }
+  assert.throws(() => op(stranger, 'create', fields), /Нет права/)
+  assert.equal(snapshot(stranger).people.find(person => person.id === employee.id).taskAssignable, false)
+  assert.equal(snapshot(stranger).tasks.find(task => task.id === created.id).assigned_to, employee.id)
+  change(stranger, 'delete', created.id)
+})
+
+test('тихие часы по Москве откладывают push, в том числе через полночь', async t => {
+  const initial = getQuietHours()
+  assert.deepEqual(initial, { quiet_enabled: 1, quiet_start: '00:00', quiet_end: '11:00', timezone_offset: 180 })
+  const at = time => Date.parse(`2026-12-01T${time}+03:00`)
+  assert.equal(pushLifetime(initial, at('00:00:00')), null)
+  assert.equal(pushLifetime(initial, at('10:59:59')), null)
+  assert.equal(pushLifetime(initial, at('11:00:00')), 3600)
+  assert.equal(pushLifetime(initial, at('23:59:30.500')), 29)
+  const fields = { enabled: true, start: '22:30', end: '07:15' }
+  assert.throws(() => op(manager, 'quietHours', fields), /главному администратору/)
+  db.prepare('UPDATE users SET is_superadmin = 1 WHERE id = ?').run(manager.id)
+  const root = getPerson(manager.id)
+  const push = require('web-push')
+  const keys = push.generateVAPIDKeys()
+  const env = { NEXT_PUBLIC_VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey, VAPID_SUBJECT: 'mailto:push@example.test' }
+  const originalEnv = Object.entries(env).map(([key]) => [key, process.env[key]])
+  Object.assign(process.env, env)
+  const endpoint = 'https://fcm.googleapis.com/fcm/send/quiet-hours-test'
+  const receiverKey = createECDH('prime256v1').generateKeys().toString('base64url')
+  const subscription = JSON.stringify({ endpoint, keys: { p256dh: receiverKey, auth: randomBytes(16).toString('base64url') } })
+  const notification = Number(db.prepare('INSERT INTO notifications (user_id, message, created_at) VALUES (?, ?, ?)').run(stranger.id, 'Ночная задача', at('02:00:00')).lastInsertRowid)
+  t.after(() => {
+    for (const [key, value] of originalEnv) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    db.prepare('DELETE FROM subscriptions WHERE endpoint = ?').run(endpoint)
+    db.prepare('DELETE FROM notifications WHERE id = ?').run(notification)
+    op(root, 'quietHours', { enabled: true, start: initial.quiet_start, end: initial.quiet_end })
+    db.prepare('UPDATE users SET is_superadmin = 0 WHERE id = ?').run(manager.id)
+  })
+  assert.throws(() => op(root, 'quietHours', { ...fields, start: '25:30' }), /время/)
+  assert.throws(() => op(root, 'quietHours', { ...fields, end: fields.start }), /разное время/)
+  op(root, 'quietHours', fields)
+  assert.equal(pushLifetime(getQuietHours(), at('22:30:00')), null)
+  assert.equal(pushLifetime(getQuietHours(), at('07:14:00')), null)
+  assert.equal(pushLifetime(getQuietHours(), at('07:15:00')), 3600)
+  db.prepare('INSERT INTO subscriptions VALUES (?, ?, ?)').run(endpoint, stranger.id, subscription)
+  const row = () => db.prepare('SELECT pushed_at FROM notifications WHERE id = ?').get(notification)
+  let now = at('02:00:00')
+  t.mock.method(Date, 'now', () => now)
+  const send = t.mock.method(https, 'request', (_options, callback) => {
+    const response = Object.assign(new EventEmitter(), { statusCode: 201, headers: {} })
+    return Object.assign(new EventEmitter(), { write() {}, end() { callback(response); response.emit('end') } })
+  })
+  assert.deepEqual(await deliverNotifications(), { configured: true, delivered: 0 })
+  assert.equal(send.mock.callCount(), 0)
+  assert.equal(row().pushed_at, null)
+  now = at('07:15:00')
+  assert.deepEqual(await deliverNotifications(), { configured: true, delivered: 1 })
+  assert.equal(send.mock.calls[0].arguments[0].headers.TTL, 3600)
+  assert.equal(row().pushed_at, now)
+  op(root, 'quietHours', { ...fields, enabled: false })
+  assert.equal(pushLifetime(getQuietHours(), at('02:00:00')), 3600)
 })
 
 test('смена не закрывается до принятия незавершённой задачи', () => {
@@ -482,4 +585,44 @@ test('изменения задачи уведомляют автора и ис�
   const before = counts(employee.id)
   assert.throws(() => change(employee, 'delete', item.id))
   assert.equal(counts(employee.id), before)
+})
+
+test('часовой пояс организации применяется к срокам, сменам, чек-листам и уведомлениям', t => {
+  const settings = { enabled: true, start: '00:00', end: '11:00', timeZoneOffset: 330 }
+  const old = create({ deadline: '2027-01-03T08:00' })
+  assert.throws(() => op(manager, 'quietHours', settings), /главному администратору/)
+  db.prepare('UPDATE users SET is_superadmin = 1 WHERE id = ?').run(manager.id)
+  const root = getPerson(manager.id)
+  t.after(() => {
+    op(root, 'quietHours', { ...settings, timeZoneOffset: 180 })
+    db.prepare('UPDATE users SET is_superadmin = 0 WHERE id = ?').run(manager.id)
+  })
+  assert.throws(() => op(root, 'quietHours', { ...settings, timeZoneOffset: 999 }), /часовой пояс/)
+  op(root, 'quietHours', settings)
+  assert.equal(snapshot(employee).timeZoneOffset, 330)
+  assert.equal(task(old.id).deadline, Date.parse('2027-01-03T05:00Z'))
+  const item = create({ title: 'Проверка пояса', deadline: '2027-01-03T08:00' })
+  assert.equal(item.deadline, Date.parse('2027-01-03T02:30Z'))
+  const queued = create({ deadline: '2027-01-03T08:00', timeZoneOffset: 180 })
+  assert.equal(queued.deadline, old.deadline)
+  const { localDateTime } = require(join(directory, 'compiled/dates/index.js'))
+  const { projectTasks } = require(join(directory, 'compiled/work/projection.js'))
+  const offline = projectTasks([], [{ id: randomUUID(), userId: manager.id, kind: 'create', deadline: '2027-01-03T08:00', timeZoneOffset: 330 }], manager.id)[0]
+  assert.equal(offline.deadline, item.deadline)
+  assert.equal(localDateTime(Date.parse('2027-01-01T18:29Z'), 330).slice(0, 10), '2027-01-01')
+  assert.equal(localDateTime(Date.parse('2027-01-01T18:30Z'), 330).slice(0, 10), '2027-01-02')
+  op(manager, 'shift', { title: 'Смена пояса', employee: employee.id, start: '2027-01-03T08:00', end: '2027-01-03T16:00' })
+  assert.equal(db.prepare("SELECT starts_at FROM shifts WHERE title = 'Смена пояса'").get().starts_at, item.deadline)
+  op(manager, 'template', { title: 'Чек-лист пояса', employee: employee.id, time: '08:00', items: ['Проверить'] })
+  const at = Date.parse
+  runRecurring(at('2027-01-01T18:30Z'))
+  const generated = db.prepare("SELECT occurrence, deadline FROM tasks WHERE title = 'Чек-лист пояса'").get()
+  assert.deepEqual(generated, { occurrence: '2027-01-02', deadline: at('2027-01-02T02:30Z') })
+  const reminders = () => db.prepare('SELECT id FROM notifications WHERE dedupe LIKE ?').all(`reminder:${item.id}:%`)
+  runRecurring(at('2027-01-02T06:29Z'))
+  assert.equal(reminders().length, 0)
+  runRecurring(at('2027-01-02T06:30Z'))
+  assert.equal(reminders().length, 2)
+  assert.equal(pushLifetime(getQuietHours(), at('2027-01-02T05:29Z')), null)
+  assert.equal(pushLifetime(getQuietHours(), at('2027-01-02T05:30Z')), 3600)
 })

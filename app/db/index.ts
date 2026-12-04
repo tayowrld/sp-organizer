@@ -76,6 +76,7 @@ db.transaction(() => {
   const columns = db.prepare('PRAGMA table_info(departments)').all() as { name: string }[]
   if (!columns.some(column => column.name === 'can_publish_notices')) db.exec('ALTER TABLE departments ADD COLUMN can_publish_notices INTEGER NOT NULL DEFAULT 0 CHECK(can_publish_notices IN (0, 1))')
   if (!columns.some(column => column.name === 'can_delegate_freely')) db.exec('ALTER TABLE departments ADD COLUMN can_delegate_freely INTEGER NOT NULL DEFAULT 0 CHECK(can_delegate_freely IN (0, 1))')
+  if (!columns.some(column => column.name === 'accepts_tasks_from_anyone')) db.exec('ALTER TABLE departments ADD COLUMN accepts_tasks_from_anyone INTEGER NOT NULL DEFAULT 0 CHECK(accepts_tasks_from_anyone IN (0, 1))')
 }).immediate()
 
 db.exec(`
@@ -163,6 +164,18 @@ db.exec(`
     repeat_hours INTEGER NOT NULL DEFAULT 24,
     enabled INTEGER NOT NULL DEFAULT 1
   );
+  CREATE TABLE IF NOT EXISTS organization_settings (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    quiet_enabled INTEGER NOT NULL DEFAULT 1 CHECK(quiet_enabled IN (0, 1)),
+    quiet_start TEXT NOT NULL DEFAULT '00:00',
+    quiet_end TEXT NOT NULL DEFAULT '11:00'
+  );
+  INSERT OR IGNORE INTO organization_settings (id) VALUES (1);
 `)
+
+db.transaction(() => {
+  const columns = db.prepare('PRAGMA table_info(organization_settings)').all() as { name: string }[]
+  if (!columns.some(column => column.name === 'timezone_offset')) db.exec('ALTER TABLE organization_settings ADD COLUMN timezone_offset INTEGER NOT NULL DEFAULT 180')
+}).immediate()
 
 export default db

@@ -1,3 +1,4 @@
+import { getQuietHours } from '../../operations/quiet-hours'
 import { displayStatus } from '../../operations'
 import { formatDeadline } from '../../dates'
 export const dynamic = 'force-dynamic'
@@ -14,6 +15,7 @@ import clock from '@ikions/icons/nodes/clock'
 import arrowLeft from '@ikions/icons/nodes/arrow-left'
 import { List, Plus } from 'lucide-react'
 import { assignTaskHref, employeeTasksHref } from '../../work/links'
+import TaskPriority from '../../work/TaskPriority'
 
 type Task = {
   id: number
@@ -40,6 +42,7 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
   const employee = db.prepare(`SELECT id, name, role FROM users WHERE id = ? AND ${user.is_superadmin ? '1 = 1' : 'manager_id = ?'}`).get(...(user.is_superadmin ? [employeeId] : [employeeId, user.id])) as Employee | undefined
   if (!employee) redirect('/management')
 
+  const offset = getQuietHours().timezone_offset
   const tasks = db.prepare('SELECT id, title, description, deadline, status, priority FROM tasks WHERE deleted = 0 AND initiative = 0 AND assigned_to = ? ORDER BY id DESC').all(employeeId) as Task[]
   tasks.forEach((task, index) => { tasks[index] = displayStatus(task) })
 
@@ -47,8 +50,8 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
     const classes: Record<Task['status'], string> = {
       'новая': 'bg-muted text-muted-foreground',
       'в работе': 'bg-muted text-foreground',
-      'выполнена': 'bg-muted text-[#9bc8aa]',
-      'просрочена': 'bg-muted text-[#f19a91]',
+      'выполнена': 'bg-muted text-success',
+      'просрочена': 'bg-muted text-danger',
     }
     return (
       <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ${classes[status]}`}>
@@ -99,10 +102,8 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
               </div>
               <p className='text-sm text-muted-foreground leading-relaxed'>{task.description}</p>
               <div className='flex items-center gap-4 text-xs text-muted-foreground'>
-                <span>{formatDeadline(task.deadline)}</span>
-                <span className={task.priority === 'высокий' ? 'text-[#f19a91] font-medium' : task.priority === 'средний' ? 'text-muted-foreground' : 'text-muted-foreground/60'}>
-                  {task.priority}
-                </span>
+                <span>{formatDeadline(task.deadline, offset)}</span>
+                <TaskPriority priority={task.priority} />
               </div>
             </div>
           ))}

@@ -80,7 +80,7 @@ export async function saveDepartmentSetting(_state: { error: string; success: st
   const actor = await getUser()
   if (!actor?.is_superadmin) return { error: 'Недостаточно прав для изменения настроек отдела.', success: '' }
   const kind = data.get('kind')
-  if (kind !== 'departmentPublishing' && kind !== 'departmentDelegation') return { error: 'Неизвестная настройка отдела.', success: '' }
+  if (kind !== 'departmentPublishing' && kind !== 'departmentDelegation' && kind !== 'departmentTaskIntake') return { error: 'Неизвестная настройка отдела.', success: '' }
   const enabled = data.get('enabled') === '1'
   try {
     applyOperation(actor, { id: randomUUID(), kind, department: data.get('department'), enabled })
@@ -89,4 +89,16 @@ export async function saveDepartmentSetting(_state: { error: string; success: st
   }
   revalidatePath('/admin')
   return { error: '', success: enabled ? 'Настройка включена.' : 'Настройка выключена.' }
+}
+
+export async function saveQuietHours(_state: { error: string; success: string }, data: FormData) {
+  const actor = await getUser()
+  if (!actor?.is_superadmin) return { error: 'Настройки организации доступны только главному администратору.', success: '' }
+  try {
+    applyOperation(actor, { id: randomUUID(), kind: 'quietHours', enabled: data.has('enabled'), start: data.get('start'), end: data.get('end'), timeZoneOffset: data.get('timezone_offset') ?? undefined })
+  } catch (error) {
+    return { error: error instanceof WorkError ? error.message : 'Не удалось сохранить настройки организации.', success: '' }
+  }
+  revalidatePath('/', 'layout')
+  return { error: '', success: 'Настройки организации сохранены.' }
 }
