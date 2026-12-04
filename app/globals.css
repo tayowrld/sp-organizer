@@ -502,6 +502,9 @@ details[open] > .admin-disclosure .person-chevron { transform: rotate(180deg); }
 .theme-settings button { min-height: 44px; padding: 0 4px; border-radius: var(--radius-full); background: transparent; color: var(--muted-foreground); font-size: 12px; font-weight: 650; }
 .theme-settings button[aria-pressed='true'] { background: var(--accent); color: var(--accent-foreground); }
 .quiet-hours-times { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.quiet-hours-times > label { min-width: 0; }
+.quiet-hours-times input[type='time'] { display: block; min-width: 0; max-width: 100%; height: 44px; -webkit-appearance: none; appearance: none; }
+.quiet-hours-times input[type='time']::-webkit-date-and-time-value { min-width: 0; margin: 0; text-align: left; }
 .help-card p { color: var(--muted-foreground); font-size: 13px; line-height: 1.7; }
 .back-link { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; min-height: 40px; color: var(--muted-foreground); font-size: 12px; font-weight: 600; transition: color .22s var(--smooth); }
 .back-link:hover { color: var(--foreground); }
