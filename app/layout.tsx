@@ -4,6 +4,7 @@ import { Montserrat } from 'next/font/google'
 import NavigationBarWrapper from './components/NavigationBar/wrapper'
 import './globals.css'
 import Register from './work/Register'
+import { themeBootstrap, themeColors } from './components/theme'
 
 const montserrat = Montserrat({
   subsets: ['latin', 'cyrillic'],
@@ -26,14 +27,18 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  themeColor: '#101215',
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: themeColors.light },
+    { media: '(prefers-color-scheme: dark)', color: themeColors.dark },
+  ],
   viewportFit: 'cover',
-  colorScheme: 'dark',
+  colorScheme: 'light dark',
 }
 
 export default function RootLayout({ children }: LayoutProps<'/'>) {
   return (
-    <html lang='ru' className={montserrat.variable}>
+    <html lang='ru' className={montserrat.variable} suppressHydrationWarning>
+      <head><script dangerouslySetInnerHTML={{ __html: themeBootstrap }} /></head>
       <body className='relative min-h-full flex flex-col font-sans antialiased bg-background text-foreground'>
         <Register />
         <div className='relative z-10 flex flex-col flex-1'>

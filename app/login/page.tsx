@@ -62,7 +62,7 @@ export default function LoginPage() {
               className='rounded-lg border border-border bg-background px-3 py-2.5 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/50 focus:border-muted-foreground/30 focus:ring-1 focus:ring-ring'
             />
           </div>
-          {error && <div role='alert' className='rounded-lg bg-muted px-3 py-2 text-sm text-[#f19a91]'>{error}</div>}
+          {error && <div role='alert' className='rounded-lg bg-muted px-3 py-2 text-sm text-danger'>{error}</div>}
           <button
             type='submit'
             disabled={pending}

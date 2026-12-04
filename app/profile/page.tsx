@@ -3,6 +3,7 @@ export const dynamic = 'force-dynamic'
 import { redirect } from 'next/navigation'
 import { getUser } from '../auth/actions'
 import { getDepartment } from '../people'
+import ThemeSettings from '../components/ThemeSettings'
 
 export default async function ProfilePage() {
   const user = await getUser()
@@ -21,6 +22,7 @@ export default async function ProfilePage() {
           <div><dt>Отдел</dt><dd>{getDepartment(user)?.name || 'Не назначен'}</dd></div>
         </dl>
       </div>
+      <ThemeSettings />
     </div>
   )
 }
