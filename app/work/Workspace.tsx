@@ -3,6 +3,7 @@
 import { ArrowRight, Bell, BellRing, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, History, ImagePlus, List, Pencil, Plus, RefreshCw, Trash2, Users, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type TouchEvent as ReactTouchEvent } from 'react'
 import { clearLocal, readLocal, writeLocal, changeQueue, type Pending } from './storage'
+import Toast, { type ToastMessage } from '../components/Toast'
 import TaskCalendar from './TaskCalendar'
 import TaskPriority, { PriorityField } from './TaskPriority'
 import { projectTasks } from './projection'
@@ -149,7 +150,7 @@ export default function Workspace() {
   const [view, setView] = useState('Список')
   const [selectedTask, setSelectedTask] = useState<number | string | null>(null)
   const [message, setMessage] = useState('Загрузка…')
-  const [toast, setToast] = useState<{ message: string; tone?: 'success' | 'error' } | null>(null)
+  const [toast, setToast] = useState<ToastMessage | null>(null)
   const [pending, setPending] = useState<Pending[]>([])
   const [busy, setBusy] = useState(false)
   const [sessionExpired, setSessionExpired] = useState(false)
@@ -301,12 +302,6 @@ export default function Workspace() {
       navigator.serviceWorker?.removeEventListener('message', workerMessage)
     }
   }, [sync])
-
-  useEffect(() => {
-    if (!toast || toast.tone === 'error') return
-    const timer = setTimeout(() => setToast(null), toast.tone === 'success' ? 2400 : 4500)
-    return () => clearTimeout(timer)
-  }, [toast])
 
   useEffect(() => {
     if (selectedTask === null && !createOpen) return
@@ -598,6 +593,6 @@ export default function Workspace() {
       </section>
     </div>}
     {selected && <div className='task-dialog-backdrop' onMouseDown={event => { if (event.target === event.currentTarget) setSelectedTask(null) }}><section className='task-dialog' role='dialog' aria-modal='true' aria-labelledby='task-dialog-title'><span className='sheet-handle' aria-hidden='true' /><button className='task-dialog-close icon-button' aria-label='Закрыть задачу' onClick={() => setSelectedTask(null)}><X size={21} /></button>{taskCard(selected)}</section></div>}
-    {toast && <div className='work-toast' data-tone={toast.tone} role={toast.tone === 'error' ? 'alert' : 'status'}>{toast.tone === 'success' && <CheckCircle2 size={18} aria-hidden='true' />}<span>{toast.message}</span>{toast.tone !== 'success' && pending.length > 0 && <button className='secondary' onClick={() => { const queue = document.querySelector<HTMLDetailsElement>('#sync-queue'); if (queue) { queue.open = true; queue.scrollIntoView({ behavior: 'smooth' }) } setToast(null) }}>Очередь</button>}{toast.tone !== 'success' && <button className='icon-button' aria-label='Закрыть сообщение' onClick={() => setToast(null)}><X size={17} /></button>}</div>}
+    <Toast value={toast} onDismiss={setToast}>{pending.length > 0 && <button className='secondary' onClick={() => { setSelectedTask(null); setCreateOpen(false); const queue = document.querySelector<HTMLDetailsElement>('#sync-queue'); if (queue) { queue.open = true; queue.scrollIntoView({ behavior: 'smooth' }) } setToast(null) }}>Очередь</button>}</Toast>
   </div>
 }

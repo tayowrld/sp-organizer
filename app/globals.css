@@ -508,7 +508,7 @@ details[open] > .admin-disclosure .person-chevron { transform: rotate(180deg); }
 .help-card p { color: var(--muted-foreground); font-size: 13px; line-height: 1.7; }
 .back-link { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; min-height: 40px; color: var(--muted-foreground); font-size: 12px; font-weight: 600; transition: color .22s var(--smooth); }
 .back-link:hover { color: var(--foreground); }
-.department-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; font-size: 13px; }
+.department-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; padding: 3px 0; font-size: 13px; }
 .department-row > span { min-width: 0; overflow-wrap: anywhere; }
 .department-row small { display: block; color: var(--muted-foreground); font-size: 10px; }
 .switch, .section-page .person-form .checkbox-field input[type='checkbox'] { position: relative; flex: 0 0 auto; width: 40px !important; height: 24px; min-height: 24px !important; margin: 0; padding: 0; border-radius: var(--radius-full); background: var(--surface-soft); appearance: none; -webkit-appearance: none; cursor: pointer; transition: background-color .22s var(--smooth); }
