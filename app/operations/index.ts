@@ -1,5 +1,6 @@
 import { maxPhotos, maxVideos } from '../components/MediaAttachments/limits'
 import db from '../db'
+import { canAcceptTask } from '../work/task-state'
 import { eraseTaskMedia } from '../db/media-retention'
 import { mediaKinds, responseMediaKinds, webp, type TaskMedia } from './media'
 import { canAssignTask, canCreateTaskFor, getDepartment, getPerson, type Person } from '../people'
@@ -288,9 +289,16 @@ export function applyOperation(user: Person, input: Operation, media: TaskMedia[
     } else {
       const task = (input.taskOperation ? db.prepare('SELECT * FROM tasks WHERE deleted = 0 AND client_id = ? AND created_by = ?').get(text(input.taskOperation, 80), user.id) : db.prepare('SELECT * FROM tasks WHERE deleted = 0 AND id = ?').get(number(input.task))) as StoredTask | undefined
       if (!task || !canSeeTask(user, task) && !(input.kind === 'takeover' && db.prepare('SELECT id FROM handovers WHERE task_id = ? AND to_id = ? AND accepted_at IS NULL').get(task.id, user.id))) fail('Задача недоступна', 403)
+      const owner = task.claimed && task.assigned_to === user.id
+      if (input.kind === 'accept' && task.workflow !== 'новая') {
+        if (owner && task.workflow === 'в работе') {
+          db.prepare('INSERT INTO operations VALUES (?, ?)').run(input.id, user.id)
+          return
+        }
+        fail(task.workflow === 'в работе' ? 'Задачу уже принял другой сотрудник' : 'Задача больше не ожидает принятия', 409)
+      }
       if (task.version !== Number(input.version)) fail('Задача уже изменена. Обновите данные и повторите действие.', 409)
       privateAction = Boolean(task.initiative)
-      const owner = task.claimed && task.assigned_to === user.id
       const reviewer = user.id !== task.assigned_to && (user.is_superadmin || canAssignTask(user, task.assigned_to) || task.created_by === user.id)
       const comment = text(input.comment)
       const { photo, mime } = attachment(input.photo)
@@ -321,7 +329,7 @@ export function applyOperation(user: Person, input: Operation, media: TaskMedia[
         if (!editable || !task.deletion_requested || !comment) fail('Автор должен указать причину отказа', 403)
         db.prepare('UPDATE tasks SET deletion_requested = 0 WHERE id = ?').run(task.id)
       } else if (input.kind === 'accept') {
-        if (task.workflow !== 'новая' || !(owner || !task.claimed && task.department_id && getDepartment(user)?.id === task.department_id)) fail('Задачу нельзя принять', 403)
+        if (!canAcceptTask(task, user.id, getDepartment(user)?.id)) fail(task.claimed ? 'Задача назначена другому сотруднику' : 'Задачу может принять сотрудник назначенного отдела', 403)
         db.prepare('UPDATE tasks SET assigned_to = ?, claimed = 1 WHERE id = ?').run(user.id, task.id)
         state = 'в работе'
       } else if (input.kind === 'reschedule') {

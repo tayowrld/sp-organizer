@@ -7,7 +7,7 @@ import Toast, { type ToastMessage } from '../components/Toast'
 import TaskCalendar from './TaskCalendar'
 import TaskPriority, { PriorityField } from './TaskPriority'
 import { projectTasks } from './projection'
-import { taskState } from './task-state'
+import { canAcceptTask, taskState } from './task-state'
 import { ChecklistFields, ChecklistProgress, WeekdayFields, weekdayLabel, RecipientFields, ResultForm } from './Controls'
 import MediaAttachments from '../components/MediaAttachments'
 import MediaGallery from '../components/MediaAttachments/Gallery'
@@ -249,7 +249,7 @@ export default function Workspace() {
             accepted.add(operation.id)
             if (isTaskCreation(operation.kind)) created++
           }
-          if (accepted.size) {
+          if (accepted.size || rejected) {
             const updated = await fetchSnapshot()
             if (updated.user.id !== next.user.id) { syncAgain.current = true; continue }
             next = updated
@@ -328,9 +328,10 @@ export default function Workspace() {
     }
   }, [sync])
 
+  const memberDepartment = serverData?.people.find(person => person.id === serverData.user.id)?.department
   const data = serverData ? {
     ...serverData,
-    tasks: projectTasks(serverData.tasks, pending, serverData.user.id).filter(task => !task.template_id || !serverData.checklistResetAt || now < serverData.checklistResetAt),
+    tasks: projectTasks(serverData.tasks, pending, serverData.user.id, memberDepartment, queueError?.id).filter(task => !task.template_id || !serverData.checklistResetAt || now < serverData.checklistResetAt),
   } : null
   const selected = selectedTask === null ? null : data?.tasks.find(task => task.id === selectedTask || task.client_id === selectedTask)
   const dialogOpen = Boolean(selected || createOpen)
@@ -488,8 +489,7 @@ export default function Workspace() {
     const taskPending = pending.filter(item => item.task === task.id || item.taskOperation && item.taskOperation === task.client_id)
     const queuedOffer = taskPending.find(item => item.kind === 'handover')
     const canTransfer = owner && !task.initiative && task.workflow !== 'выполнена' && !waiting && !queuedOffer
-    const department = data!.people.find(person => person.id === data!.user.id)?.department
-    const delegationTargets = canTransfer && data!.user.can_delegate_freely && department != null ? data!.people.filter(person => person.department === department && person.id !== data!.user.id) : []
+    const delegationTargets = canTransfer && data!.user.can_delegate_freely && memberDepartment != null ? data!.people.filter(person => person.department === memberDepartment && person.id !== data!.user.id) : []
     const queued = task.id < 0 || taskPending.length > 0
     const editable = task.created_by === data!.user.id
     const events = data!.events.filter(event => event.task_id === task.id)
@@ -522,7 +522,7 @@ export default function Workspace() {
           return <div className='work-event' key={event.id}><b>{event.action}</b><p>{event.name} · {date(event.created_at)}</p>{event.comment && <p>{event.comment}</p>}<MediaGallery files={files} label={event.action} /></div>
         })}{!events.length && <p>Записей пока нет.</p>}</aside>
         <div className='work-task-actions'><fieldset disabled={busy}>
-          {task.workflow === 'новая' && (owner || !task.claimed && data!.departments.some(item => item.id === task.department_id)) ? <button className='work-main-action' onClick={() => send('accept', { task: task.id, version: task.version })}>Принять в работу<ArrowRight size={17} /></button> : null}
+          {canAcceptTask(task, data!.user.id, memberDepartment) ? <button disabled={busy || taskPending.some(item => item.kind === 'accept')} className='work-main-action' onClick={() => send('accept', { task: task.id, version: task.version })}>Принять в работу<ArrowRight size={17} /></button> : null}
           {(owner && task.workflow !== 'выполнена' && !(task.checklist?.length && task.workflow === 'новая') || reviewer && task.workflow === 'на проверке') ? <section className='work-result-panel'><h3>{reviewer && task.workflow === 'на проверке' ? 'Проверка результата' : 'Результат или проблема'}</h3><ResultForm task={task} owner={Boolean(owner)} reviewer={Boolean(reviewer)} busy={busy} onSubmit={submit} /></section> : null}
           {editable && <details key={task.version}><summary>Изменить задачу</summary><form className='work-form' onSubmit={event => { event.preventDefault(); void submit('edit', new FormData(event.currentTarget), { task: task.id, version: task.version }) }}><label>Название<input name='title' required maxLength={200} defaultValue={task.title} /></label><label>Описание<textarea name='description' required={!task.checklist?.length} maxLength={4000} defaultValue={task.description} /></label><label>Срок ({zone})<input type='datetime-local' name='deadline' required key={offset} defaultValue={typeof task.deadline === 'number' ? localDateTime(task.deadline, offset).slice(0, 16) : ''} /></label>{reminderField(task.reminder_hours)}<PriorityField priority={task.priority} /><MediaAttachments photos={availablePhotos} videos={availableVideos} /><button>Сохранить задачу</button></form></details>}
           {editable && <details><summary>Перенести срок</summary><form className='work-form' action={form => submit('reschedule', form, { task: task.id, version: task.version })}><label>Новый срок ({zone})<input type='datetime-local' name='deadline' required /></label><label>Причина<textarea name='comment' required /></label><button>Сохранить срок</button></form></details>}
