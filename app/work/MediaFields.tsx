@@ -1,31 +1,37 @@
 'use client'
 
-import { Paperclip, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import Image from 'next/image'
+import { Camera, Video, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import CameraCapture from './CameraCapture'
 
-export default function MediaFields({ photos = 3, videos = 1 }: { photos?: number; videos?: number }) {
+function CapturePreview({ file, onRemove }: { file: File; onRemove: () => void }) {
+  const url = useMemo(() => URL.createObjectURL(file), [file])
+  useEffect(() => () => URL.revokeObjectURL(url), [url])
+  return <div className='media-selection'>
+    {file.type.startsWith('video/') ? <video src={url} controls playsInline aria-label='Записанное видео' /> : <Image unoptimized width={80} height={72} src={url} alt='Снимок с камеры' />}
+    <button type='button' className='icon-button' aria-label='Убрать вложение' onClick={onRemove}><X size={15} /></button>
+  </div>
+}
+
+export default function MediaFields({ photos = 3, videos = 1, report = false, onChange }: { photos?: number; videos?: number; report?: boolean; onChange?: () => void }) {
   const [files, setFiles] = useState<File[]>([])
-  const [error, setError] = useState('')
-  const picker = useRef<HTMLInputElement>(null)
+  const [mode, setMode] = useState<'photo' | 'video' | null>(null)
+  const root = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const form = picker.current?.form
-    const append = (event: FormDataEvent) => files.forEach(file => event.formData.append('media_file', file))
+    const form = root.current?.closest('form')
+    const append = (event: FormDataEvent) => files.forEach(file => event.formData.append(report ? 'photo' : 'media_file', file))
     form?.addEventListener('formdata', append)
     return () => form?.removeEventListener('formdata', append)
-  }, [files])
+  }, [files, report])
   if (!photos && !videos) return null
-  return <div className='media-fields create-full'>
-    <button type='button' className='secondary' onClick={() => picker.current?.click()}><Paperclip size={16} />Прикрепить файлы</button>
-    <small>Фото — до {photos} · видео — до {videos}, до 1 минуты</small>
-    <input type='file' ref={picker} hidden multiple accept={[photos && 'image/*', videos && 'video/*'].filter(Boolean).join(',')} onChange={event => {
-      const next = [...files, ...Array.from(event.currentTarget.files || [])]
-      event.currentTarget.value = ''
-      const clips = next.filter(file => file.type.startsWith('video/')).length
-      if (clips > videos || next.length - clips > photos) { setError('Превышено доступное количество фото или видео'); return }
-      setError('')
-      setFiles(next)
-    }} />
-    {files.map((file, index) => <div className='media-selection' key={index}><span>{file.name}</span><button type='button' className='icon-button' aria-label={`Убрать ${file.name}`} onClick={() => { setFiles(files.filter((_, n) => n !== index)); setError('') }}><X size={15} /></button></div>)}
-    {error && <span className='form-error' role='alert'>{error}</span>}
+  return <div className='media-fields create-full' ref={root}>
+    <div className='work-actions'>
+      {files.filter(file => file.type.startsWith('image/')).length < photos && <button type='button' className='secondary' onClick={() => setMode('photo')}><Camera size={16} />Снять фото</button>}
+      {files.filter(file => file.type.startsWith('video/')).length < videos && <button type='button' className='secondary' onClick={() => setMode('video')}><Video size={16} />Записать видео</button>}
+    </div>
+    {!report && <small>Фото — до {photos} · видео — до {videos}, до 1 минуты</small>}
+    {files.map((file, index) => <CapturePreview key={file.lastModified + '-' + index} file={file} onRemove={() => { setFiles(files.filter((_, n) => n !== index)); onChange?.() }} />)}
+    {mode && <CameraCapture mode={mode} onClose={() => setMode(null)} onCapture={file => { setFiles(current => [...current, file]); setMode(null); onChange?.() }} />}
   </div>
 }

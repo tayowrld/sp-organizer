@@ -1,35 +1,12 @@
 'use client'
 
-import Image from 'next/image'
-import { ImagePlus, Plus, X } from 'lucide-react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import MediaFields from './MediaFields'
+import { Plus, X } from 'lucide-react'
+import { useRef, useState } from 'react'
 import type { Task } from '../operations'
 
 type Person = { id: number; name: string; assignable: boolean; department: number | null }
 type Department = { id: number; name: string; assignable: boolean }
-
-export function PhotoField({ required = false }: { required?: boolean }) {
-  const [file, setFile] = useState<File | null>(null)
-  const [error, setError] = useState('')
-  const id = useId()
-  const preview = useMemo(() => file ? URL.createObjectURL(file) : '', [file])
-  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview) }, [preview])
-  return <div className='photo-field'>
-    <label htmlFor={id}>Фотография {required && <span>· обязательна</span>}</label>
-    {preview ? <div className='photo-preview'><Image unoptimized width={128} height={96} src={preview} alt='Выбранная фотография' /><button type='button' className='icon-button' aria-label='Убрать фотографию' onClick={() => { setFile(null); const input = document.getElementById(id) as HTMLInputElement | null; if (input) input.value = '' }}><X size={17} /></button></div> : <span className='photo-placeholder'><ImagePlus size={22} /></span>}
-    <input id={id} type='file' name='photo' accept='image/*,.heic,.heif' capture='environment' aria-required={required} aria-describedby={`${id}-hint`} aria-invalid={Boolean(error)} onChange={event => {
-      const input = event.currentTarget
-      const selected = input.files?.[0] || null
-      const problem = selected && !selected.type.startsWith('image/') && !/\.(heic|heif)$/i.test(selected.name) ? 'Выберите файл фотографии' : selected && selected.size > 20 * 1024 * 1024 ? 'Исходная фотография должна быть меньше 20 МБ' : ''
-      setError(problem || '')
-      input.setCustomValidity(problem || '')
-      if (problem) input.reportValidity()
-      setFile(problem ? null : selected)
-    }} />
-    <small id={`${id}-hint`}>Снимок с камеры, до 20 МБ</small>
-    {error && <p className='form-error' role='alert'>{error}</p>}
-  </div>
-}
 
 export function RecipientFields({ people, departments, employee = null, task = false }: { people: (Person & { taskAssignable?: boolean })[]; departments: Department[]; employee?: number | null; task?: boolean }) {
   const [target, setTarget] = useState<'employee' | 'department'>('employee')
@@ -92,7 +69,6 @@ export function ChecklistProgress({ items }: { items: NonNullable<Task['checklis
 
 export function ResultForm({ task, owner, reviewer, busy, onSubmit }: { task: Task; owner: boolean; reviewer: boolean; busy: boolean; onSubmit: (kind: string, form: FormData, extra: Record<string, unknown>) => Promise<void> }) {
   const [error, setError] = useState('')
-  const [photo, setPhoto] = useState<File | null>(null)
   const [action, setAction] = useState('')
   const complete = action === 'complete'
   return <form className='work-form' onSubmit={async event => {
@@ -109,7 +85,7 @@ export function ResultForm({ task, owner, reviewer, busy, onSubmit }: { task: Ta
     await onSubmit(kind, form, { task: task.id, version: task.version })
   }}>
     <label>Комментарий<textarea name='comment' maxLength={4000} aria-required={complete && Boolean(task.require_comment) || ['problem', 'reject'].includes(action)} placeholder='Результат, проблема или необходимые исправления' onChange={() => setError('')} /></label>
-    <div onChange={event => { const input = (event.target as HTMLElement).closest('input[name=photo]') as HTMLInputElement | null; setPhoto(input?.files?.[0] || null); setError('') }}><PhotoField required={complete && Boolean(task.require_photo) && !photo} /></div>
+    <MediaFields photos={1} videos={0} report onChange={() => setError('')} />
     {error && <p className='form-error' role='alert'>{error}</p>}
     <div className='work-actions'>
       {owner && ['в работе', 'проблема'].includes(task.workflow) ? <button name='action' value='complete' disabled={busy || task.checklist?.some(item => !item.checked)} onClick={() => setAction('complete')}>Завершить задачу</button> : null}
