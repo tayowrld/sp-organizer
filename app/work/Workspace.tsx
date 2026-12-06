@@ -169,7 +169,7 @@ export default function Workspace() {
   const syncing = useRef(false)
   const syncAgain = useRef(false)
   const sending = useRef<string | null>(null)
-  const lastRejectedCreation = useRef<string | null>(null)
+  const lastRejected = useRef<string | null>(null)
   const state = useRef<Data | null>(null)
   const pullStart = useRef<{ x: number; y: number } | null>(null)
 
@@ -238,10 +238,12 @@ export default function Workspace() {
           setPending(remaining)
           setQueueError(rejected)
           setNow(Date.now())
-          if (rejected && rejected.id !== lastRejectedCreation.current && queue.some(item => item.id === rejected.id && isTaskCreation(item.kind))) {
-            lastRejectedCreation.current = rejected.id
+          const offered = queue.find(item => accepted.has(item.id) && item.kind === 'handover')
+          if (rejected && rejected.id !== lastRejected.current) {
+            lastRejected.current = rejected.id
             setToast({ message: rejected.message, tone: 'error' })
-          } else if (created) setToast({ message: created === 1 ? 'Задача успешно создана' : 'Задачи успешно созданы', tone: 'success' })
+          } else if (offered) setToast({ message: `Передача предложена. Ожидается ответ: ${next.people.find(person => person.id === Number(offered.employee))?.name ?? 'получатель'}`, tone: 'success' })
+          else if (created) setToast({ message: created === 1 ? 'Задача успешно создана' : 'Задачи успешно созданы', tone: 'success' })
         } catch (error) {
           if (!state.current) setMessage(!navigator.onLine ? 'Нет сети и сохранённых данных.' : error instanceof Error ? error.message : 'Не удалось загрузить данные.')
         } finally { sending.current = null }
@@ -448,7 +450,8 @@ export default function Workspace() {
     const reviewer = task.assigned_to !== data!.user.id && (data!.user.is_superadmin || task.created_by === data!.user.id || data!.people.find(person => person.id === task.assigned_to)?.assignable)
     const waiting = data!.handovers.find(item => item.task_id === task.id && !item.accepted_at)
     const taskPending = pending.filter(item => item.task === task.id || item.taskOperation && item.taskOperation === task.client_id)
-    const canTransfer = owner && !task.initiative && task.workflow !== 'выполнена' && !waiting && !taskPending.some(item => item.kind === 'handover')
+    const queuedOffer = taskPending.find(item => item.kind === 'handover')
+    const canTransfer = owner && !task.initiative && task.workflow !== 'выполнена' && !waiting && !queuedOffer
     const department = data!.people.find(person => person.id === data!.user.id)?.department
     const delegationTargets = canTransfer && data!.user.can_delegate_freely && department != null ? data!.people.filter(person => person.department === department && person.id !== data!.user.id) : []
     const queued = task.id < 0 || taskPending.length > 0
@@ -481,7 +484,8 @@ export default function Workspace() {
           {Boolean(task.deletion_requested) && <div className='work-handover'><p>Запрошено удаление. Причина указана в истории.</p>{editable && <form className='work-form' action={form => submit('denyDelete', form, { task: task.id, version: task.version })}><label>Причина отказа<textarea name='comment' required /></label><button>Отклонить запрос</button></form>}</div>}
           {owner && !editable && !task.deletion_requested && <details><summary>Попросить автора удалить</summary><form className='work-form' action={form => submit('requestDelete', form, { task: task.id, version: task.version })}><label>Причина<textarea name='comment' required maxLength={4000} /></label><button>Отправить запрос</button></form></details>}
           {delegationTargets.length > 0 && <details><summary>Передать без подтверждения</summary><form className='work-form' action={form => submit('delegate', form, { task: task.id, version: task.version })}><label>Новый ответственный<select name='employee' required defaultValue=''><option value=''>Выберите сотрудника отдела</option>{delegationTargets.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><label>Что осталось сделать<textarea name='comment' required maxLength={4000} /></label><button>Передать задачу</button></form></details>}
-          {canTransfer ? <details><summary>Передать ответственность</summary><form className='work-form' action={form => submit('handover', form, { task: task.id, version: task.version })}><label>Кто принимает<select name='employee' required defaultValue=''><option value=''>Выберите сотрудника</option>{data!.people.filter(person => person.id !== data!.user.id).map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><label>Что произошло и что осталось сделать<textarea name='comment' required maxLength={4000} /></label><button>Предложить передачу</button></form></details> : null}
+          {canTransfer && data!.people.some(person => person.handoverEligible) ? <details><summary>Передать ответственность</summary><form className='work-form' action={form => submit('handover', form, { task: task.id, version: task.version })}><label>Кто принимает<select name='employee' required defaultValue=''><option value=''>Выберите сотрудника</option>{data!.people.filter(person => person.handoverEligible).map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><label>Что произошло и что осталось сделать<textarea name='comment' required maxLength={4000} /></label><button>Предложить передачу</button></form></details> : null}
+          {queuedOffer && <p role='status'>Предложение передачи для {names(Number(queuedOffer.employee))} в очереди.</p>}
           {waiting && <div className='work-handover'><p>{waiting.from_name} → {waiting.to_name}</p><p>{waiting.note}</p><p>Ответственность остаётся у передающего до принятия.</p>{waiting.to_id === data!.user.id && <button onClick={() => send('takeover', { task: task.id, version: task.version })}>Принимаю ответственность</button>}{owner ? <button className='secondary' onClick={() => send('cancelHandover', { task: task.id, version: task.version })}>Отменить передачу</button> : null}</div>}
           {editable && <details className='work-danger'><summary>Удалить задачу</summary><p>Задача исчезнет из рабочих списков.</p><button className='secondary' onClick={() => { if (window.confirm('Удалить задачу?')) send('delete', { task: task.id, version: task.version }) }}>Подтвердить удаление</button></details>}
         </fieldset></div>

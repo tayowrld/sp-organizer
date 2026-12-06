@@ -62,6 +62,9 @@ export const isManager = (user: Person) => Boolean(user.is_superadmin || db.prep
 function canPublishNotice(user: Person) {
   return Boolean(user.is_superadmin || db.prepare('SELECT id FROM departments WHERE id = ? AND can_publish_notices = 1').get(getDepartment(user)?.id ?? null))
 }
+function canOfferHandover(user: Person, target: Person, departmentId = getDepartment(user)?.id, targetDepartment = getDepartment(target)?.id) {
+  return Boolean(target.is_active && user.id !== target.id && (user.is_superadmin || target.manager_id === user.id || user.manager_id !== null && target.manager_id === user.manager_id || departmentId !== undefined && departmentId === targetDepartment))
+}
 function canDelegateFreely(departmentId: number | undefined) {
   return Boolean(departmentId && db.prepare('SELECT id FROM departments WHERE id = ? AND can_delegate_freely = 1').get(departmentId))
 }
@@ -346,7 +349,7 @@ export function applyOperation(user: Person, input: Operation) {
         if (task.initiative) fail('Инициатива остаётся личной задачей')
         const to = getPerson(number(input.employee))
         if (!owner || state === 'выполнена' || !to?.is_active || to.id === user.id || !comment) fail('Выберите принимающего сотрудника и опишите остаток работы')
-        if (!(to.manager_id === user.manager_id && user.manager_id !== null || getDepartment(user)?.id && getDepartment(user)?.id === getDepartment(to)?.id || canAssignTask(user, to.id))) fail('Передача доступна только внутри команды', 403)
+        if (!canOfferHandover(user, to)) fail('Передача доступна только внутри команды', 403)
         if (db.prepare('SELECT id FROM handovers WHERE task_id = ? AND accepted_at IS NULL').get(task.id)) fail('Передача уже ожидает принятия')
         db.prepare('INSERT INTO handovers (task_id, from_id, to_id, note, created_at) VALUES (?, ?, ?, ?, ?)').run(task.id, user.id, to.id, comment, Date.now())
         notify(to.id, `Примите передачу: ${task.title}`)
@@ -434,7 +437,7 @@ export function snapshot(user: Person) {
     const taskAssignable = canCreateTaskFor(user, person, department)
     const teammate = person.manager_id === user.manager_id && user.manager_id !== null || departmentId !== undefined && department?.id === departmentId
     if (!taskAssignable && id !== user.id && !teammate && !taskPeople.has(id)) return []
-    return [{ id, name: person.name, is_superadmin: person.is_superadmin, assignable: canAssignTask(user, id), taskAssignable, department: department?.id ?? null }]
+    return [{ id, name: person.name, is_superadmin: person.is_superadmin, handoverEligible: canOfferHandover(user, person, departmentId, department?.id), assignable: canAssignTask(user, id), taskAssignable, department: department?.id ?? null }]
   })
   return {
     timeZoneOffset: getQuietHours().timezone_offset,

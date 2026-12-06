@@ -662,3 +662,13 @@ test('расписание учитывает выбранные дни и их 
   runRecurring(Date.parse('2027-01-09T12:00Z'))
   assert.deepEqual(dates(), ['2027-01-08', '2027-01-09'])
 })
+
+test('получатель виден для поручения, но недоступен для передачи за пределы команды', () => {
+  db.prepare('UPDATE departments SET accepts_tasks_from_anyone = 1 WHERE id = ?').run(department)
+  try {
+    const visible = snapshot(stranger).people.find(person => person.id === employee.id)
+    assert.equal(visible.taskAssignable, true)
+    assert.equal(visible.handoverEligible, false)
+    assert.equal(snapshot(employee).people.find(person => person.id === colleague.id).handoverEligible, true)
+  } finally { db.prepare('UPDATE departments SET accepts_tasks_from_anyone = 0 WHERE id = ?').run(department) }
+})
