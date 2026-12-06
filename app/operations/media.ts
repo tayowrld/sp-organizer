@@ -1,3 +1,8 @@
+import { maxPhotos, maxVideos } from '../components/MediaAttachments/limits'
+
+export const responseMediaKinds = ['complete', 'problem', 'approve', 'reject']
+export const mediaKinds = ['create', 'initiative', 'edit', ...responseMediaKinds]
+
 export type TaskMedia = { mime: 'image/webp' | 'video/webm'; bytes: Buffer }
 
 export function webp(bytes: Buffer) {
@@ -6,7 +11,7 @@ export function webp(bytes: Buffer) {
 
 export async function parseMedia(value: unknown): Promise<TaskMedia[]> {
   if (value === undefined) return []
-  if (!Array.isArray(value) || value.length > 4) throw new Error('Можно прикрепить до трёх фото и одного видео')
+  if (!Array.isArray(value) || value.length > maxPhotos + maxVideos) throw new Error('Можно прикрепить до трёх фото и одного видео')
   const files: TaskMedia[] = []
   for (const item of value) {
     const match = typeof item === 'string' && /^data:(image\/webp|video\/webm);base64,([A-Za-z0-9+/]+=*)$/.exec(item)

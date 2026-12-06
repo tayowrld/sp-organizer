@@ -1,6 +1,7 @@
 'use client'
 
-import MediaFields from './MediaFields'
+import MediaAttachments from '../components/MediaAttachments'
+import { hasCapturedPhoto } from '../components/MediaAttachments/form'
 import { Plus, X } from 'lucide-react'
 import { useRef, useState } from 'react'
 import type { Task } from '../operations'
@@ -67,25 +68,25 @@ export function ChecklistProgress({ items }: { items: NonNullable<Task['checklis
   </span>
 }
 
-export function ResultForm({ task, owner, reviewer, busy, onSubmit }: { task: Task; owner: boolean; reviewer: boolean; busy: boolean; onSubmit: (kind: string, form: FormData, extra: Record<string, unknown>) => Promise<void> }) {
+export function ResultForm({ task, owner, reviewer, busy, onSubmit }: { task: Task; owner: boolean; reviewer: boolean; busy: boolean; onSubmit: (kind: string, form: FormData, extra: Record<string, unknown>, onQueued: () => void) => Promise<void> }) {
   const [error, setError] = useState('')
   const [action, setAction] = useState('')
   const complete = action === 'complete'
   return <form className='work-form' onSubmit={async event => {
     event.preventDefault()
     const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null
-    const form = new FormData(event.currentTarget)
+    const element = event.currentTarget
+    const form = new FormData(element)
     const kind = submitter?.value || ''
     form.set('action', kind)
     const comment = String(form.get('comment') || '').trim()
-    const file = form.get('photo')
-    const problem = kind === 'complete' && task.require_comment && !comment ? 'Добавьте комментарий о результате' : kind === 'complete' && task.require_photo && !(file instanceof File && file.size) ? 'Прикрепите фотографию результата' : ['problem', 'reject'].includes(kind) && !comment ? kind === 'problem' ? 'Опишите, что именно мешает выполнить задачу' : 'Укажите, что нужно исправить' : ''
+    const problem = kind === 'complete' && task.require_comment && !comment ? 'Добавьте комментарий о результате' : kind === 'complete' && task.require_photo && !hasCapturedPhoto(form) ? 'Прикрепите фотографию результата' : ['problem', 'reject'].includes(kind) && !comment ? kind === 'problem' ? 'Опишите, что именно мешает выполнить задачу' : 'Укажите, что нужно исправить' : ''
     setError(problem)
     if (problem) return
-    await onSubmit(kind, form, { task: task.id, version: task.version })
+    await onSubmit(kind, form, { task: task.id, version: task.version }, () => { element.reset(); setAction('') })
   }}>
     <label>Комментарий<textarea name='comment' maxLength={4000} aria-required={complete && Boolean(task.require_comment) || ['problem', 'reject'].includes(action)} placeholder='Результат, проблема или необходимые исправления' onChange={() => setError('')} /></label>
-    <MediaFields photos={1} videos={0} report onChange={() => setError('')} />
+    <MediaAttachments onChange={() => setError('')} />
     {error && <p className='form-error' role='alert'>{error}</p>}
     <div className='work-actions'>
       {owner && ['в работе', 'проблема'].includes(task.workflow) ? <button name='action' value='complete' disabled={busy || task.checklist?.some(item => !item.checked)} onClick={() => setAction('complete')}>Завершить задачу</button> : null}

@@ -1,5 +1,5 @@
 import { getUser } from '../../auth/actions'
-import { parseMedia } from '../../operations/media'
+import { mediaKinds, parseMedia } from '../../operations/media'
 import db from '../../db'
 import { applyOperation, runRecurring, snapshot, WorkError, type Operation } from '../../operations'
 
@@ -37,7 +37,7 @@ export async function POST(request: Request) {
       if (endpoint.protocol !== 'https:' || !/^(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|web\.push\.apple\.com|[a-z0-9-]+\.notify\.windows\.com)$/.test(endpoint.hostname) || !subscription.keys?.p256dh || !subscription.keys.auth) throw new WorkError('Недопустимая подписка')
       db.prepare('INSERT INTO subscriptions VALUES (?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, subscription = excluded.subscription').run(endpoint.href, user.id, JSON.stringify(subscription))
     } else {
-      if (input.media !== undefined && !['create', 'initiative', 'edit'].includes(input.kind)) throw new WorkError('Нельзя прикрепить файлы к этому действию')
+      if (input.media !== undefined && !mediaKinds.includes(input.kind)) throw new WorkError('Нельзя прикрепить файлы к этому действию')
       const media = await parseMedia(input.media).catch(error => { throw new WorkError(error.message) })
       applyOperation(user, input, media)
     }

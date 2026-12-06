@@ -1,6 +1,6 @@
 'use client'
 
-import { ArrowRight, Bell, BellRing, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, History, ImagePlus, List, Pencil, Plus, RefreshCw, Trash2, Users, X } from 'lucide-react'
+import { ArrowRight, Bell, BellRing, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, History, List, Pencil, Plus, RefreshCw, Trash2, Users, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type TouchEvent as ReactTouchEvent } from 'react'
 import { clearLocal, readLocal, writeLocal, changeQueue, type Pending } from './storage'
 import Toast, { type ToastMessage } from '../components/Toast'
@@ -9,10 +9,11 @@ import TaskPriority, { PriorityField } from './TaskPriority'
 import { projectTasks } from './projection'
 import { taskState } from './task-state'
 import { ChecklistFields, ChecklistProgress, WeekdayFields, weekdayLabel, RecipientFields, ResultForm } from './Controls'
-import Image from 'next/image'
-import MediaFields from './MediaFields'
-import { readVideo } from './video'
-import { readPhoto } from './photo'
+import MediaAttachments from '../components/MediaAttachments'
+import MediaGallery from '../components/MediaAttachments/Gallery'
+import { attachmentFields } from '../components/MediaAttachments/form'
+import { maxPhotos, maxVideos } from '../components/MediaAttachments/limits'
+import { readPhoto } from '../components/MediaAttachments/photo'
 import { assignableEmployee, taskLinkIntent } from './links'
 import { defaultTimeZoneOffset, localDateTime, timeZoneLabel } from '../dates'
 import type { snapshot, Task } from '../operations'
@@ -336,7 +337,7 @@ export default function Workspace() {
     return () => { document.body.style.overflow = overflow; window.removeEventListener('keydown', close) }
   }, [createOpen, selectedTask])
 
-  async function submit(kind: string, form: FormData, extra: Record<string, unknown> = {}) {
+  async function submit(kind: string, form: FormData, extra: Record<string, unknown> = {}, onQueued?: () => void) {
     const userId = state.current?.user.id
     if (userId === undefined || saveLock.current) return
     saveLock.current = true
@@ -364,23 +365,9 @@ export default function Workspace() {
         if (!fields.weekdays) throw new Error('Выберите хотя бы один день недели')
         delete fields.weekday
       }
-      const file = form.get('photo')
-      delete fields.photo
       delete fields.action
-      if (file instanceof File && file.size) fields.photo = await readPhoto(file)
-      delete fields.media_file
-      const media: string[] = []
-      for (const selected of form.getAll('media_file')) {
-        if (!(selected instanceof File)) continue
-        if (selected.type.startsWith('video/')) {
-          setCompression('Подготовка видео…')
-          media.push(await readVideo(selected, percent => setCompression(`Сжатие видео · ${percent}%`)))
-        } else {
-          setCompression('Сжатие фотографии…')
-          media.push(await readPhoto(selected))
-        }
-      }
-      if (media.length) fields.media = media
+      delete fields.media
+      Object.assign(fields, await attachmentFields(form, setCompression))
       if (state.current?.user.id !== userId) return
       const timeZoneOffset = fields.deadline !== undefined || kind === 'shift' ? serverData?.timeZoneOffset ?? defaultTimeZoneOffset : undefined
       const subject = targetTask?.title ?? data?.notices.find(item => item.id === extra.notice)?.title
@@ -390,6 +377,7 @@ export default function Workspace() {
         ...(targetTask && targetTask.id < 0 ? { taskOperation: targetTask.client_id } : {}),
       }
       setPending(await changeQueue(queue => [...queue, { ...operation, queuedAt: Date.now() }]))
+      onQueued?.()
       if (isTaskCreation(kind)) {
         setCreateOpen(false)
         setToast(navigator.onLine ? null : { message: 'Задача сохранена на устройстве' })
@@ -500,10 +488,12 @@ export default function Workspace() {
     const queued = task.id < 0 || taskPending.length > 0
     const editable = task.created_by === data!.user.id
     const events = data!.events.filter(event => event.task_id === task.id)
-    const photos = events.filter(event => event.has_photo)
     const media = (data!.media ?? []).filter(file => file.task_id === task.id)
-    const availablePhotos = Math.max(0, 3 - media.filter(file => file.mime === 'image/webp').length - photos.filter(event => event.action === 'Задача создана').length)
-    const availableVideos = Number(!media.some(file => file.mime === 'video/webm'))
+    const linksFor = (eventId: number | null) => media.filter(file => (file.event_id ?? null) === eventId).map(file => ({ url: `/api/media/${file.id}`, video: file.mime === 'video/webm' }))
+    const taskFiles = linksFor(null)
+    for (const event of events.filter(event => event.has_photo && event.action === 'Задача создана')) taskFiles.push({ url: `/api/photos/${event.id}`, video: false })
+    const availablePhotos = Math.max(0, maxPhotos - taskFiles.filter(file => !file.video).length)
+    const availableVideos = Math.max(0, maxVideos - taskFiles.filter(file => file.video).length)
     return <article className='work-task-detail' key={task.client_id ?? task.id}>
       <div className='work-heading'><div className='work-task-title'><span className='work-task-mark'><CheckCircle2 size={19} /></span><h2 id={inline ? undefined : 'task-dialog-title'}>{task.title}</h2></div><span className={overdue(task) ? 'work-status urgent' : 'work-status'}>{task.workflow}{overdue(task) ? ' · Просрочена' : ''}</span></div>
       <p className='work-meta'>{task.initiative ? 'Личная инициатива' : `Поручение · ${names(task.created_by)}`}{task.id > 0 && ` · №${task.id}`}</p>
@@ -519,16 +509,17 @@ export default function Workspace() {
       {task.require_comment || task.require_photo || task.require_review ? <p className='work-requirements'>Для результата: {[task.require_comment && 'комментарий', task.require_photo && 'фотография', task.require_review && 'проверка результата'].filter(Boolean).join(', ')}</p> : null}
       {queued && <p className='work-queued' role='status'>Изменения ещё не отправлены</p>}
       {typeof task.deadline === 'string' && <p role='alert'>Руководителю нужно указать точную дату для расчёта просрочки.</p>}
-      {media.length > 0 && <div className='task-media' aria-label='Вложения задачи'>{media.map(file => file.mime === 'video/webm'
-        ? <video key={file.id} src={`/api/media/${file.id}`} controls playsInline preload='metadata' aria-label='Видео задачи' />
-        : <a key={file.id} href={`/api/media/${file.id}`} target='_blank' rel='noreferrer'><Image unoptimized width={84} height={84} src={`/api/media/${file.id}`} loading='lazy' alt='Фотография задачи' /></a>)}</div>}
-      {photos.length > 0 && <div className='work-attachments' aria-label='Фотографии задачи'>{photos.map(event => <a href={`/api/photos/${event.id}`} target='_blank' rel='noreferrer' key={event.id}><Image unoptimized width={160} height={120} src={`/api/photos/${event.id}`} alt={event.action} loading='lazy' /><span><ImagePlus size={14} />{event.action}</span></a>)}</div>}
+      <MediaGallery files={taskFiles} label='Вложения задачи' />
       <div className='work-detail-columns'>
-        <aside className='work-history'><h3><History size={17} />История <span>{events.length}</span></h3>{events.map(event => <div className='work-event' key={event.id}><b>{event.action}</b><p>{event.name} · {date(event.created_at)}</p>{event.comment && <p>{event.comment}</p>}{event.has_photo ? <a href={`/api/photos/${event.id}`} target='_blank' rel='noreferrer'>Открыть фотографию</a> : null}</div>)}{!events.length && <p>Записей пока нет.</p>}</aside>
+        <aside className='work-history'><h3><History size={17} />История <span>{events.length}</span></h3>{events.map(event => {
+          const files = linksFor(event.id)
+          if (event.has_photo) files.push({ url: `/api/photos/${event.id}`, video: false })
+          return <div className='work-event' key={event.id}><b>{event.action}</b><p>{event.name} · {date(event.created_at)}</p>{event.comment && <p>{event.comment}</p>}<MediaGallery files={files} label={event.action} /></div>
+        })}{!events.length && <p>Записей пока нет.</p>}</aside>
         <div className='work-task-actions'><fieldset disabled={busy}>
           {task.workflow === 'новая' && (owner || !task.claimed && data!.departments.some(item => item.id === task.department_id)) ? <button className='work-main-action' onClick={() => send('accept', { task: task.id, version: task.version })}>Принять в работу<ArrowRight size={17} /></button> : null}
           {(owner && task.workflow !== 'выполнена' && !(task.checklist?.length && task.workflow === 'новая') || reviewer && task.workflow === 'на проверке') ? <section className='work-result-panel'><h3>{reviewer && task.workflow === 'на проверке' ? 'Проверка результата' : 'Результат или проблема'}</h3><ResultForm task={task} owner={Boolean(owner)} reviewer={Boolean(reviewer)} busy={busy} onSubmit={submit} /></section> : null}
-          {editable && <details key={task.version}><summary>Изменить задачу</summary><form className='work-form' onSubmit={event => { event.preventDefault(); void submit('edit', new FormData(event.currentTarget), { task: task.id, version: task.version }) }}><label>Название<input name='title' required maxLength={200} defaultValue={task.title} /></label><label>Описание<textarea name='description' required={!task.checklist?.length} maxLength={4000} defaultValue={task.description} /></label><label>Срок ({zone})<input type='datetime-local' name='deadline' required key={offset} defaultValue={typeof task.deadline === 'number' ? localDateTime(task.deadline, offset).slice(0, 16) : ''} /></label>{reminderField(task.reminder_hours)}<PriorityField priority={task.priority} /><MediaFields photos={availablePhotos} videos={availableVideos} /><button>Сохранить задачу</button></form></details>}
+          {editable && <details key={task.version}><summary>Изменить задачу</summary><form className='work-form' onSubmit={event => { event.preventDefault(); void submit('edit', new FormData(event.currentTarget), { task: task.id, version: task.version }) }}><label>Название<input name='title' required maxLength={200} defaultValue={task.title} /></label><label>Описание<textarea name='description' required={!task.checklist?.length} maxLength={4000} defaultValue={task.description} /></label><label>Срок ({zone})<input type='datetime-local' name='deadline' required key={offset} defaultValue={typeof task.deadline === 'number' ? localDateTime(task.deadline, offset).slice(0, 16) : ''} /></label>{reminderField(task.reminder_hours)}<PriorityField priority={task.priority} /><MediaAttachments photos={availablePhotos} videos={availableVideos} /><button>Сохранить задачу</button></form></details>}
           {editable && <details><summary>Перенести срок</summary><form className='work-form' action={form => submit('reschedule', form, { task: task.id, version: task.version })}><label>Новый срок ({zone})<input type='datetime-local' name='deadline' required /></label><label>Причина<textarea name='comment' required /></label><button>Сохранить срок</button></form></details>}
           {Boolean(task.deletion_requested) && <div className='work-handover'><p>Запрошено удаление. Причина указана в истории.</p>{editable && <form className='work-form' action={form => submit('denyDelete', form, { task: task.id, version: task.version })}><label>Причина отказа<textarea name='comment' required /></label><button>Отклонить запрос</button></form>}</div>}
           {owner && !editable && !task.deletion_requested && <details><summary>Попросить автора удалить</summary><form className='work-form' action={form => submit('requestDelete', form, { task: task.id, version: task.version })}><label>Причина<textarea name='comment' required maxLength={4000} /></label><button>Отправить запрос</button></form></details>}
@@ -644,7 +635,7 @@ export default function Workspace() {
           {reminderField()}
           <PriorityField />
           {activeCreateKind === 'create' && <label>Смена<select name='shift'><option value=''>Без смены</option>{data.shifts.filter(shift => !shift.closed_at && (data.user.is_superadmin || shift.created_by === data.user.id || shift.owner_id === data.user.id)).map(shift => <option key={shift.id} value={shift.id}>{shift.title} · {date(shift.starts_at)}</option>)}</select></label>}
-          <MediaFields />{activeCreateKind === 'create' && requirements}<button type='submit'>{activeCreateKind === 'initiative' ? 'Создать инициативу' : 'Назначить задачу'}</button>
+          <MediaAttachments />{activeCreateKind === 'create' && requirements}<button type='submit'>{activeCreateKind === 'initiative' ? 'Создать инициативу' : 'Назначить задачу'}</button>
         </fieldset></form>
       </section>
     </div>}

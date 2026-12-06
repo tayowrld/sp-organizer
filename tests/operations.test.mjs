@@ -719,3 +719,32 @@ test('задача принимает описание, пункты или об
   assert.throws(() => create({ description: '   ', items: [] }), /описание или хотя бы один пункт/)
   assert.equal(create({ description: 'План', items: ['Бар'] }).description, 'План')
 })
+
+test('вложения каждого ответа имеют свой лимит и относятся к своему событию', async () => {
+  const { parseMedia } = require(join(directory, 'compiled/operations/media.js'))
+  const photo = 'data:image/webp;base64,UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoQABAAAgA0JaQAA3AA/vuUAAA='
+  const clip = 'data:video/webm;base64,' + readFileSync(new URL('./fixtures/sp-short.webm', import.meta.url)).toString('base64')
+  const files = await parseMedia([photo, photo, photo, clip])
+  const item = create({ require_photo: true, require_review: true })
+  const operation = (kind, extra = {}) => ({ id: randomUUID(), kind, task: item.id, version: task(item.id).version, comment: 'Проверка', ...extra })
+  const edit = operation('edit', { title: item.title, description: item.description, priority: item.priority, deadline: '2027-01-03T11:00' })
+  applyOperation(manager, edit, files)
+  assert.throws(() => applyOperation(employee, operation('accept'), files), /недоступны/)
+  change(employee, 'accept', item.id)
+  assert.throws(() => applyOperation(employee, operation('complete'), [files[3]]), /фотография/)
+  assert.throws(() => applyOperation(employee, operation('problem'), [files[0], files[0], files[0], files[0]]), /трёх фото/)
+  assert.throws(() => applyOperation(employee, operation('problem'), [files[3], files[3]]), /одного видео/)
+  for (const [kind, actor] of [['problem', employee], ['complete', employee], ['reject', manager], ['complete', employee], ['approve', manager]]) {
+    const reply = operation(kind)
+    applyOperation(actor, reply, files)
+    applyOperation(actor, reply, files)
+    const event = db.prepare('SELECT id FROM task_events WHERE task_id = ? ORDER BY id DESC LIMIT 1').get(item.id)
+    assert.equal(snapshot(employee).media.filter(file => file.event_id === event.id).length, 4)
+  }
+  const visible = snapshot(manager).media.filter(file => file.task_id === item.id)
+  assert.equal(visible.length, 24)
+  assert.equal(visible.filter(file => file.event_id === null).length, 4)
+  assert.equal(snapshot(stranger).media.some(file => file.task_id === item.id), false)
+  change(manager, 'delete', item.id)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM task_media WHERE task_id = ?').get(item.id).n, 0)
+})

@@ -161,6 +161,11 @@ db.exec(`
 `)
 
 db.transaction(() => {
+  const columns = db.prepare('PRAGMA table_info(task_media)').all() as { name: string }[]
+  if (!columns.some(column => column.name === 'event_id')) db.exec('ALTER TABLE task_media ADD COLUMN event_id INTEGER REFERENCES task_events(id) ON DELETE CASCADE')
+}).immediate()
+
+db.transaction(() => {
   const columns = db.prepare('PRAGMA table_info(templates)').all() as { name: string }[]
   if (!columns.some(column => column.name === 'weekdays')) db.exec('ALTER TABLE templates ADD COLUMN weekdays INTEGER NOT NULL DEFAULT 127 CHECK(weekdays BETWEEN 1 AND 127)')
   if (!columns.some(column => column.name === 'claimed')) db.exec('ALTER TABLE templates ADD COLUMN claimed INTEGER')
