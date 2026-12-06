@@ -1,8 +1,11 @@
+import { eraseTaskMedia } from './media-retention'
 import Database from 'better-sqlite3'
 import { join } from 'path'
 import { mkdirSync } from 'fs'
 
-export const dataDirectory = process.env.DATA_DIR || join(process.cwd(), 'data')
+import { dataDirectory } from './paths'
+
+export { dataDirectory }
 mkdirSync(dataDirectory, { recursive: true })
 
 const dbPath = join(dataDirectory, 'app.sqlite')
@@ -63,6 +66,7 @@ for (const [name, definition] of Object.entries({
 }
 
 db.pragma('journal_mode = WAL')
+db.pragma('secure_delete = ON')
 db.pragma('foreign_keys = ON')
 db.pragma('busy_timeout = 5000')
 
@@ -183,6 +187,11 @@ db.exec(`
 db.transaction(() => {
   const columns = db.prepare('PRAGMA table_info(organization_settings)').all() as { name: string }[]
   if (!columns.some(column => column.name === 'timezone_offset')) db.exec('ALTER TABLE organization_settings ADD COLUMN timezone_offset INTEGER NOT NULL DEFAULT 180')
+}).immediate()
+
+db.transaction(() => {
+  const deleted = db.prepare('SELECT DISTINCT e.task_id AS id FROM task_events e JOIN tasks t ON e.task_id = t.id WHERE t.deleted = 1 AND e.photo IS NOT NULL').all() as { id: number }[]
+  for (const task of deleted) eraseTaskMedia(db, task.id)
 }).immediate()
 
 export default db

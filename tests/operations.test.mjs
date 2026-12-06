@@ -691,3 +691,19 @@ test('медиа ограничены количеством и длительн
   change(manager, 'delete', item.id)
   assert.equal(db.prepare('SELECT count(*) AS n FROM task_media WHERE task_id = ?').get(item.id).n, 0)
 })
+
+test('удаление задачи очищает фотографии из опубликованных копий', async () => {
+  const item = create({ photo: 'data:image/webp;base64,' + 'UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoQABAAAgA0JaQAA3AA/vuUAAA=' })
+  const { backup } = await import('../scripts/backup.mjs')
+  await backup()
+  const backups = join(process.env.DATA_DIR, 'backups')
+  const name = readdirSync(backups).filter(name => name.endsWith('.sqlite')).sort().pop()
+  const count = () => {
+    const copy = new Database(join(backups, name), { readonly: true })
+    try { return copy.prepare('SELECT count(*) AS n FROM task_events WHERE task_id = ? AND photo IS NOT NULL').get(item.id).n }
+    finally { copy.close() }
+  }
+  assert.equal(count(), 1)
+  change(manager, 'delete', item.id)
+  assert.equal(count(), 0)
+})

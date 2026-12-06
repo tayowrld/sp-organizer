@@ -1,4 +1,5 @@
 import db from '../db'
+import { eraseTaskMedia } from '../db/media-retention'
 import { webp, type TaskMedia } from './media'
 import { canAssignTask, canCreateTaskFor, getDepartment, getPerson, type Person } from '../people'
 import { localDateTime, parseDeadline, timeZoneOffsets } from '../dates'
@@ -181,7 +182,7 @@ function attachment(value: unknown) {
 export function applyOperation(user: Person, input: Operation, media: TaskMedia[] = []) {
   if (!user.is_active) fail('Пользователь отключён', 403)
   if (!/^[\w-]{16,80}$/.test(input.id)) fail('Некорректный идентификатор операции')
-  return db.transaction(() => {
+  db.transaction(() => {
     if (db.prepare('SELECT id FROM operations WHERE id = ? AND user_id = ?').get(input.id, user.id)) return
     user = getPerson(user.id)!
     if (!user?.is_active) fail('Доступ изменён', 403)
@@ -295,8 +296,7 @@ export function applyOperation(user: Person, input: Operation, media: TaskMedia[
         if (input.kind === 'delete') {
           const pending = db.prepare('SELECT to_id FROM handovers WHERE task_id = ? AND accepted_at IS NULL').get(task.id) as { to_id: number } | undefined
           if (pending) notify(pending.to_id, `Задача удалена, передача отменена: ${task.title}`)
-          db.prepare('DELETE FROM task_media WHERE task_id = ?').run(task.id)
-          db.prepare('UPDATE task_events SET photo = NULL, mime = NULL WHERE task_id = ? AND photo IS NOT NULL').run(task.id)
+          eraseTaskMedia(db, task.id)
           db.prepare('UPDATE tasks SET deleted = 1, deletion_requested = 0 WHERE id = ?').run(task.id)
           db.prepare('DELETE FROM handovers WHERE task_id = ? AND accepted_at IS NULL').run(task.id)
         } else {
@@ -389,7 +389,8 @@ export function applyOperation(user: Person, input: Operation, media: TaskMedia[
     delete details.photo
     db.prepare('INSERT INTO audit_log (user_id, kind, details, created_at) VALUES (?, ?, ?, ?)').run(user.id, input.kind, JSON.stringify(details), Date.now())
     db.prepare('INSERT INTO operations VALUES (?, ?)').run(input.id, user.id)
-  })()
+  }).immediate()
+  if (input.kind === 'delete') db.pragma('wal_checkpoint(TRUNCATE)')
 }
 
 export function runRecurring(now = Date.now()) {
