@@ -1,4 +1,4 @@
-export type Pending = { id: string; kind: string; userId: number; [key: string]: unknown }
+export type Pending = { id: string; kind: string; userId: number; subject?: string; queuedAt?: number; [key: string]: unknown }
 function open() {
   return new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open('sp-work', 1)

@@ -17,7 +17,8 @@ import { assignableEmployee, taskLinkIntent } from './links'
 import { defaultTimeZoneOffset, localDateTime, timeZoneLabel } from '../dates'
 import type { snapshot, Task } from '../operations'
 
-type Data = Omit<ReturnType<typeof snapshot>, 'events' | 'acknowledgements' | 'shifts' | 'templates' | 'handovers' | 'notifications'> & {
+type Data = Omit<ReturnType<typeof snapshot>, 'tasks' | 'events' | 'acknowledgements' | 'shifts' | 'templates' | 'handovers' | 'notifications'> & {
+  tasks: Task[]
   events: { id: number; task_id: number; name: string; action: string; comment: string; has_photo: number; created_at: number }[]
   acknowledgements: { update_id: number; name: string }[]
   shifts: { id: number; title: string; starts_at: number; ends_at: number; owner_id: number; created_by: number; closed_at: number | null }[]
@@ -29,6 +30,17 @@ const primaryTabs = ['Задачи', 'Смены', 'Объявления']
 const moreTabs = ['Передача', 'Отделы', 'История']
 const isTaskCreation = (kind: string) => kind === 'create' || kind === 'initiative'
 const actionLabels: Record<string, string> = { superadmin: 'Изменить права главного администратора', initiative: 'Создать инициативу', edit: 'Изменить задачу', delete: 'Удалить задачу', requestDelete: 'Попросить удалить', denyDelete: 'Отклонить удаление', reschedule: 'Изменить срок', accept: 'Принять', complete: 'Завершить', checkItem: 'Отметить пункт чек-листа', problem: 'Проблема', approve: 'Подтвердить', reject: 'Вернуть', takeover: 'Принять передачу', handover: 'Передать', delegate: 'Передать без подтверждения', create: 'Создать задачу', ack: 'Ознакомлен', publish: 'Опубликовать', departmentPublishing: 'Изменить право публикации отдела', departmentDelegation: 'Изменить право делегации отдела', departmentAssignment: 'Изменить свободную постановку', departmentTaskIntake: 'Изменить приём задач отделом', quietHours: 'Изменить тихие часы', editNotice: 'Редактировать объявление', template: 'Создать чек-лист', editTemplate: 'Изменить чек-лист', deleteTemplate: 'Удалить чек-лист', deleteNotice: 'Удалить объявление', shift: 'Создать смену', closeShift: 'Закрыть смену', cancelHandover: 'Отменить передачу', toggleTemplate: 'Изменить расписание', read: 'Прочитать' }
+
+function queueSubject(operation: Pending, data: Data, queue: Pending[]) {
+  const task = data.tasks.find(task => task.id === operation.task || task.client_id && task.client_id === operation.taskOperation)
+  const title = operation.subject || task?.title || operation.title
+    || queue.find(item => item.id === operation.taskOperation)?.title
+    || data.notices.find(item => item.id === operation.notice)?.title
+    || data.templates.find(item => item.id === operation.template)?.title
+    || data.shifts.find(item => item.id === operation.shift)?.title
+  const id = task?.id ?? Number(operation.task)
+  return [title ? `«${title}»` : '', id > 0 ? `№${id}` : ''].filter(Boolean).join(' ')
+}
 
 function NoticeFields({ notice }: { notice?: Data['notices'][number] }) {
   return <>
@@ -218,17 +230,19 @@ export default function Workspace() {
             sending.current = operation.id
             const queued = await readLocal<Pending[]>('queue')
             if (!queued?.some(item => item.id === operation.id)) continue
-            const payload = operation.timeZoneOffset === undefined && ('deadline' in operation || operation.kind === 'shift') ? { ...operation, timeZoneOffset: defaultTimeZoneOffset } : operation
+            const payload = { ...operation }
+            if (payload.timeZoneOffset === undefined && ('deadline' in payload || payload.kind === 'shift')) payload.timeZoneOffset = defaultTimeZoneOffset
+            delete payload.subject
+            delete payload.queuedAt
             if (typeof payload.photo === 'string' && /^data:image\/(jpeg|png);base64,/.test(payload.photo)) {
               payload.photo = await readPhoto(await (await fetch(payload.photo)).blob())
             }
             const response = await fetch('/api/work', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
             checkSession(response)
             if (!response.ok) {
-              if (response.status < 500) {
-                const result = await response.json().catch(() => ({})) as { error?: string }
-                rejected = { id: operation.id, message: result.error || 'Сервер отклонил действие' }
-              }
+              const result = await response.json().catch(() => ({})) as { error?: string }
+              const reason = result.error || (response.status === 413 ? 'Вложения превышают размер запроса' : 'Сервер не смог сохранить действие')
+              rejected = { id: operation.id, message: `${reason} (HTTP ${response.status})` }
               break
             }
             accepted.add(operation.id)
@@ -245,11 +259,13 @@ export default function Workspace() {
           setData(next)
           setPending(remaining)
           setQueueError(rejected)
+          await writeLocal('queueError', rejected)
           setNow(Date.now())
           const offered = queue.find(item => accepted.has(item.id) && item.kind === 'handover')
           if (rejected && rejected.id !== lastRejected.current) {
             lastRejected.current = rejected.id
-            setToast({ message: rejected.message, tone: 'error' })
+            const failed = queue.find(item => item.id === rejected.id)!
+            setToast({ message: [actionLabels[failed.kind], queueSubject(failed, next, queue), rejected.message].filter(Boolean).join(' · '), tone: 'error' })
           } else if (offered) setToast({ message: `Передача предложена. Ожидается ответ: ${next.people.find(person => person.id === Number(offered.employee))?.name ?? 'получатель'}`, tone: 'success' })
           else if (created) setToast({ message: created === 1 ? 'Задача успешно создана' : 'Задачи успешно созданы', tone: 'success' })
         } catch (error) {
@@ -281,6 +297,7 @@ export default function Workspace() {
         }
         if (params.has('task')) setSelectedTask(Number(params.get('task')))
         if (cached) { state.current = cached; setData(cached) }
+        setQueueError(await readLocal<{ id: string; message: string }>('queueError') ?? null)
         setPending(await readLocal<Pending[]>('queue') || [])
         await sync()
       } catch {
@@ -358,11 +375,16 @@ export default function Workspace() {
         }
       }
       if (media.length) fields.media = media
-      const localTask = data?.tasks.find(task => task.id === extra.task && task.id < 0)
+      const targetTask = data?.tasks.find(task => task.id === extra.task)
       if (state.current?.user.id !== userId) return
       const timeZoneOffset = fields.deadline !== undefined || kind === 'shift' ? serverData?.timeZoneOffset ?? defaultTimeZoneOffset : undefined
-      const operation = { timeZoneOffset, ...fields, ...extra, ...(localTask ? { taskOperation: localTask.client_id } : {}), id: crypto.randomUUID(), kind, userId } as Pending
-      setPending(await changeQueue(queue => [...queue, operation]))
+      const subject = targetTask?.title ?? data?.notices.find(item => item.id === extra.notice)?.title
+        ?? data?.templates.find(item => item.id === extra.template)?.title ?? data?.shifts.find(item => item.id === extra.shift)?.title
+      const operation: Pending = {
+        ...fields, ...extra, timeZoneOffset, subject, id: crypto.randomUUID(), kind, userId,
+        ...(targetTask && targetTask.id < 0 ? { taskOperation: targetTask.client_id } : {}),
+      }
+      setPending(await changeQueue(queue => [...queue, { ...operation, queuedAt: Date.now() }]))
       if (isTaskCreation(kind)) {
         setCreateOpen(false)
         setToast(navigator.onLine ? null : { message: 'Задача сохранена на устройстве' })
@@ -376,7 +398,8 @@ export default function Workspace() {
   async function removePending(id: string) {
     if (sending.current === id) return
     setPending(await changeQueue(queue => queue.filter(item => item.id !== id)))
-    setQueueError(error => error?.id === id ? null : error)
+    if (queueError?.id === id) { setQueueError(null); await writeLocal('queueError', null) }
+    if (navigator.onLine) void sync(true)
     setToast({ message: 'Действие удалено из очереди. Можно повторить его с актуальными данными.' })
   }
 
@@ -478,7 +501,7 @@ export default function Workspace() {
     const availableVideos = Number(!media.some(file => file.mime === 'video/webm'))
     return <article className='work-task-detail' key={task.client_id ?? task.id}>
       <div className='work-heading'><div className='work-task-title'><span className='work-task-mark'><CheckCircle2 size={19} /></span><h2 id={inline ? undefined : 'task-dialog-title'}>{task.title}</h2></div><span className={overdue(task) ? 'work-status urgent' : 'work-status'}>{task.workflow}{overdue(task) ? ' · Просрочена' : ''}</span></div>
-      <p className='work-meta'>{task.initiative ? 'Личная инициатива' : `Поручение · ${names(task.created_by)}`}</p>
+      <p className='work-meta'>{task.initiative ? 'Личная инициатива' : `Поручение · ${names(task.created_by)}`}{task.id > 0 && ` · №${task.id}`}</p>
       <p className='work-description'>{task.description}</p>
       {task.checklist && task.checklist.length > 0 && <fieldset className='task-checklist' disabled={busy || !owner || !['в работе', 'проблема'].includes(task.workflow)}>
         <legend>Пункты чек-листа</legend>
@@ -598,7 +621,9 @@ export default function Workspace() {
     {tab === 'История' && <><div className='work-section-heading'><div><h2>Журнал изменений</h2></div></div><div className='work-activity'>{data.activity.map(event => <article key={event.id}><span>{actionLabels[event.kind] || 'Изменение срока'}</span><p>{event.name}</p><small>{date(event.created_at)}</small></article>)}</div>{!data.activity.length && <p>Изменений пока нет.</p>}</>}
     {tab === 'Уведомления' && <><div className='work-section-heading'><div><h2>Уведомления</h2></div><button className='secondary compact-action' disabled={busy} onClick={() => void enablePush()} title='Включить push-уведомления'><BellRing size={16} />Включить</button></div><div className='notification-list'>{data.notifications.filter(item => !hiddenNotifications.includes(item.id)).map(item => <SwipeNotification key={item.id} id={item.id} message={item.message} createdAt={date(item.created_at)} read={Boolean(item.read_at)} onRead={() => send('read', { notification: item.id })} onHide={id => setHiddenNotifications(items => [...items, id])} />)}</div>{(!data.notifications.length || data.notifications.every(item => hiddenNotifications.includes(item.id))) && <div className='notification-empty'><Bell size={26} /><span>Нет уведомлений</span></div>}</>}
     {sessionExpired && <p className='form-error'>Сессия закончилась. <a href='/login'>Войти снова</a></p>}
-    {pending.length > 0 && <section className='work-bottom' aria-label='Очередь синхронизации'><details id='sync-queue' className='content-card work-queue'><summary>{queueError ? 'Не удалось отправить изменения' : 'Неотправленные изменения'} <span>{pending.length}</span></summary>{pending.map(operation => <div key={operation.id} className='work-heading'><div><span>{actionLabels[operation.kind] || 'Действие'}{operation.task ? ` · задача №${operation.task}` : ''}</span>{queueError?.id === operation.id && <p className='form-error'>{queueError.message}. Действие сохранено в очереди.</p>}</div><button disabled={busy} className='secondary' onClick={() => void removePending(operation.id)}>Удалить</button></div>)}</details></section>}
+    {pending.length > 0 && <section className='work-bottom' aria-label='Очередь синхронизации'><details key={queueError?.id ?? 'pending'} open={Boolean(queueError)} id='sync-queue' className='content-card work-queue'><summary>{queueError ? 'Не удалось отправить изменения' : 'Неотправленные изменения'} <span>{pending.length}</span></summary>{pending.map(operation => <div key={operation.id} className='work-heading'><div><span>{actionLabels[operation.kind] || 'Действие'}{' '}{queueSubject(operation, data, pending)}</span>{operation.queuedAt && <small className='work-meta'> · {date(operation.queuedAt)}</small>}{queueError?.id === operation.id
+      ? <p className='form-error'>{queueError.message}. Действие осталось на устройстве.</p>
+      : queueError && <p className='work-meta'>Ожидает отправки предыдущего действия.</p>}</div><button disabled={busy} className='secondary' onClick={() => void removePending(operation.id)}>Убрать из очереди</button></div>)}</details></section>}
     {createOpen && <div className='task-dialog-backdrop' onMouseDown={event => { if (event.target === event.currentTarget) setCreateOpen(false) }}>
       <section className='task-dialog create-dialog' role='dialog' aria-modal='true' aria-labelledby='create-dialog-title'>
         <span className='sheet-handle' aria-hidden='true' /><button className='task-dialog-close icon-button' aria-label='Закрыть создание задачи' onClick={() => setCreateOpen(false)}><X size={21} /></button>
