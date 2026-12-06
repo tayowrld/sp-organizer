@@ -153,6 +153,7 @@ db.exec(`
 
 db.transaction(() => {
   const columns = db.prepare('PRAGMA table_info(templates)').all() as { name: string }[]
+  if (!columns.some(column => column.name === 'weekdays')) db.exec('ALTER TABLE templates ADD COLUMN weekdays INTEGER NOT NULL DEFAULT 127 CHECK(weekdays BETWEEN 1 AND 127)')
   if (!columns.some(column => column.name === 'claimed')) db.exec('ALTER TABLE templates ADD COLUMN claimed INTEGER')
   if (!columns.some(column => column.name === 'version')) db.exec('ALTER TABLE templates ADD COLUMN version INTEGER NOT NULL DEFAULT 0')
   if (!columns.some(column => column.name === 'deleted')) db.exec('ALTER TABLE templates ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0')

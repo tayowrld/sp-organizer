@@ -29,7 +29,7 @@ export type Task = {
   shift_id: number | null
 }
 type StoredTask = Omit<Task, 'checklist'> & { checklist_items: string | null }
-type StoredTemplate = { id: number; title: string; items: string; time: string; department_id: number | null; assigned_to: number; created_by: number; require_review: number; active: number; claimed: number | null; version: number }
+type StoredTemplate = { weekdays: number; id: number; title: string; items: string; time: string; department_id: number | null; assigned_to: number; created_by: number; require_review: number; active: number; claimed: number | null; version: number }
 const taskChecklist = (task: StoredTask) => task.checklist_items ? JSON.parse(task.checklist_items) as ChecklistItem[] : undefined
 function templateItems(template: StoredTemplate): string[] {
   return template.claimed === null ? template.items.split('\n').map(item => item.trim()).filter(Boolean) : JSON.parse(template.items) as string[]
@@ -49,11 +49,13 @@ function checklistItems(value: unknown) {
   if (items.some(item => !item || item.length > 4000)) fail('Укажите текст каждого пункта длиной до 4000 символов')
   return items
 }
-function templateFields(input: Operation) {
+function templateFields(input: Operation, previousDays = 127) {
+  const weekdays = input.weekdays ?? previousDays
+  if (typeof weekdays !== 'number' || !Number.isInteger(weekdays) || weekdays < 1 || weekdays > 127) fail('Выберите хотя бы один день недели')
   const title = text(input.title, 200), time = text(input.time)
   const items = checklistItems(input.items)
   if (!title || !items.length || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) fail('Укажите название, пункты чек-листа и время')
-  return { title, time, items: JSON.stringify(items) }
+  return { title, time, weekdays, items: JSON.stringify(items) }
 }
 
 export const isManager = (user: Person) => Boolean(user.is_superadmin || db.prepare('SELECT id FROM users WHERE manager_id = ? AND is_active = 1').get(user.id))
@@ -245,9 +247,9 @@ export function applyOperation(user: Person, input: Operation) {
       db.prepare('UPDATE shifts SET closed_at = ? WHERE id = ? AND closed_at IS NULL').run(Date.now(), shift.id)
     } else if (input.kind === 'template') {
       const target = recipient(user, input)
-      const { title, time, items } = templateFields(input)
-      for (const id of new Set([user.id, ...(target.department ? departmentMembers(target.department).map(person => person.id) : [target.employee])])) notify(id, `Настроен ежедневный чек-лист: ${title}`)
-      db.prepare('INSERT INTO templates (title, items, department_id, assigned_to, created_by, time, require_review, claimed) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(title, items, target.department, target.employee, user.id, time, input.require_review ? 1 : 0, target.claimed)
+      const { title, time, items, weekdays } = templateFields(input)
+      for (const id of new Set([user.id, ...(target.department ? departmentMembers(target.department).map(person => person.id) : [target.employee])])) notify(id, `Настроен чек-лист: ${title}`)
+      db.prepare('INSERT INTO templates (title, items, department_id, assigned_to, created_by, time, require_review, claimed, weekdays) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(title, items, target.department, target.employee, user.id, time, input.require_review ? 1 : 0, target.claimed, weekdays)
     } else if (['toggleTemplate', 'editTemplate', 'deleteTemplate'].includes(input.kind)) {
       const template = db.prepare('SELECT * FROM templates WHERE id = ? AND deleted = 0').get(number(input.template)) as StoredTemplate | undefined
       if (!template || !(user.is_superadmin || template.created_by === user.id)) fail('Шаблон недоступен', 403)
@@ -256,9 +258,9 @@ export function applyOperation(user: Person, input: Operation) {
       if (input.kind === 'deleteTemplate') {
         db.prepare('UPDATE templates SET deleted = 1, active = 0, version = version + 1 WHERE id = ?').run(template.id)
       } else if (input.kind === 'editTemplate') {
-        const { title, time, items } = templateFields(input)
-        db.prepare('UPDATE templates SET title = ?, items = ?, time = ?, require_review = ?, claimed = ?, version = version + 1 WHERE id = ?').run(title, items, time, input.require_review ? 1 : 0, template.claimed ?? Number(!template.department_id), template.id)
-        for (const id of recipients) notify(id, `Изменён ежедневный чек-лист: ${title}`)
+        const { title, time, items, weekdays } = templateFields(input, template.weekdays)
+        db.prepare('UPDATE templates SET weekdays = ?, title = ?, items = ?, time = ?, require_review = ?, claimed = ?, version = version + 1 WHERE id = ?').run(weekdays, title, items, time, input.require_review ? 1 : 0, template.claimed ?? Number(!template.department_id), template.id)
+        for (const id of recipients) notify(id, `Изменён чек-лист: ${title}`)
       } else {
         db.prepare('UPDATE templates SET active = 1 - active WHERE id = ?').run(template.id)
         for (const id of recipients) notify(id, `Изменено расписание чек-листа: ${template.title}`)
@@ -378,7 +380,9 @@ export function runRecurring(now = Date.now()) {
     const offset = getQuietHours().timezone_offset
     const date = localDateTime(now, offset).slice(0, 10)
     const templates = db.prepare('SELECT * FROM templates WHERE active = 1 AND deleted = 0').all() as StoredTemplate[]
+    const day = (new Date(date).getUTCDay() + 6) % 7
     for (const template of templates) {
+      if (!(template.weekdays & (1 << day))) continue
       const actor = getPerson(template.created_by)
       if (!actor?.is_active || !(template.department_id ? managesDepartment(actor, template.department_id) : canAssignTask(actor, template.assigned_to))) continue
       const members = template.department_id ? departmentMembers(template.department_id) : [getPerson(template.assigned_to)!]
@@ -388,9 +392,9 @@ export function runRecurring(now = Date.now()) {
       const items = templateItems(template)
       if (!items.length || db.prepare('SELECT id FROM tasks WHERE template_id = ? AND (occurrence = ? OR occurrence GLOB ?)').get(template.id, date, `${date}:*`)) continue
       const checklist = JSON.stringify(items.map(text => ({ text, checked: false })))
-      const result = db.prepare(`INSERT OR IGNORE INTO tasks (title, description, deadline, status, priority, assigned_to, created_by, department_id, claimed, template_id, occurrence, require_review, checklist_items) VALUES (?, ?, ?, 'новая', 'средний', ?, ?, ?, ?, ?, ?, ?, ?)`).run(template.title, 'Ежедневный чек-лист', parseDeadline(`${date}T${template.time}`, offset), claimed ? template.assigned_to : members[0].id, actor.id, template.department_id, claimed, template.id, date, template.require_review, checklist)
+      const result = db.prepare(`INSERT OR IGNORE INTO tasks (title, description, deadline, status, priority, assigned_to, created_by, department_id, claimed, template_id, occurrence, require_review, checklist_items) VALUES (?, ?, ?, 'новая', 'средний', ?, ?, ?, ?, ?, ?, ?, ?)`).run(template.title, 'Чек-лист по расписанию', parseDeadline(`${date}T${template.time}`, offset), claimed ? template.assigned_to : members[0].id, actor.id, template.department_id, claimed, template.id, date, template.require_review, checklist)
       if (result.changes) {
-        audit(Number(result.lastInsertRowid), actor.id, 'Создана по ежедневному чек-листу', template.title)
+        audit(Number(result.lastInsertRowid), actor.id, 'Создана по расписанию чек-листа', template.title)
         const recipients = claimed ? [template.assigned_to] : members.map(person => person.id)
         for (const id of recipients) notify(id, `Чек-лист «${template.title}»`)
       }

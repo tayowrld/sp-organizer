@@ -714,3 +714,6 @@ details[open] > .admin-disclosure .person-chevron { transform: rotate(180deg); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
 }
+
+.weekday-fields > div { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.work-form .weekday-fields label { display: inline-flex; flex-direction: row; align-items: center; gap: 4px; padding: 6px; }

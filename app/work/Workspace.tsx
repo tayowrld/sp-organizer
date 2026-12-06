@@ -7,7 +7,7 @@ import TaskCalendar from './TaskCalendar'
 import TaskPriority, { PriorityField } from './TaskPriority'
 import { projectTasks } from './projection'
 import { taskState } from './task-state'
-import { ChecklistFields, ChecklistProgress, PhotoField, RecipientFields, ResultForm } from './Controls'
+import { ChecklistFields, ChecklistProgress, WeekdayFields, weekdayLabel, PhotoField, RecipientFields, ResultForm } from './Controls'
 import { readPhoto } from './photo'
 import { assignableEmployee, taskLinkIntent } from './links'
 import { defaultTimeZoneOffset, localDateTime, timeZoneLabel } from '../dates'
@@ -17,7 +17,7 @@ type Data = Omit<ReturnType<typeof snapshot>, 'events' | 'acknowledgements' | 's
   events: { id: number; task_id: number; name: string; action: string; comment: string; has_photo: number; created_at: number }[]
   acknowledgements: { update_id: number; name: string }[]
   shifts: { id: number; title: string; starts_at: number; ends_at: number; owner_id: number; created_by: number; closed_at: number | null }[]
-  templates: { id: number; title: string; items: string[] | string; time: string; active: number; require_review: number; version: number }[]
+  templates: { weekdays?: number; id: number; title: string; items: string[] | string; time: string; active: number; require_review: number; version: number }[]
   handovers: { id: number; task_id: number; from_id: number; to_id: number; from_name: string; to_name: string; note: string; accepted_at: number | null }[]
   notifications: { id: number; message: string; created_at: number; read_at: number | null }[]
 }
@@ -332,6 +332,11 @@ export default function Workspace() {
         fields.items = form.getAll('checklist_item').map(item => String(item).trim())
         delete fields.checklist_item
       }
+      if (kind === 'template' || kind === 'editTemplate') {
+        fields.weekdays = form.getAll('weekday').reduce<number>((mask, day) => mask | Number(day), 0)
+        if (!fields.weekdays) throw new Error('Выберите хотя бы один день недели')
+        delete fields.weekday
+      }
       const file = form.get('photo')
       delete fields.photo
       delete fields.action
@@ -504,13 +509,13 @@ export default function Workspace() {
       {manager && <details className='content-card work-create'><summary><Plus size={17} />Запланировать смену</summary><form className='work-form' action={form => submit('shift', form)}><fieldset disabled={busy}><label>Название<input name='title' required maxLength={200} placeholder='Утренняя смена' /></label><label>Ответственный<select name='employee' required><option value=''>Выберите</option>{data.people.filter(person => person.assignable).map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><label>Начало ({zone})<input name='start' type='datetime-local' required /></label><label>Окончание ({zone})<input name='end' type='datetime-local' required /></label><button>Создать смену</button></fieldset></form></details>}
       <div className='work-card-grid'>{data.shifts.map(shift => <article key={shift.id} className='content-card'><div className='card-title-row'><h2>{shift.title}</h2><span className='work-status'>{shift.closed_at ? 'Закрыта' : 'Открыта'}</span></div><p className='card-meta'><span><Clock3 size={14} />{date(shift.starts_at)} — {date(shift.ends_at)}</span><span><Users size={14} />{names(shift.owner_id)}</span></p>{data.tasks.filter(task => task.shift_id === shift.id).map(task => <button className='secondary work-linked-task' key={task.client_id ?? task.id} onClick={() => openTask(task.id)}>{task.title}<ChevronRight size={15} /></button>)}{!shift.closed_at && (data.user.is_superadmin || shift.owner_id === data.user.id || shift.created_by === data.user.id) && <button disabled={busy} onClick={() => send('closeShift', { shift: shift.id })}>Закрыть смену</button>}</article>)}</div>
       {!data.shifts.length && <p>Смены ещё не запланированы.</p>}
-      {manager && <details className='content-card work-create'><summary><Plus size={17} />Ежедневный чек-лист</summary><form className='work-form' action={form => submit('template', form)}><fieldset disabled={busy}><RecipientFields people={data.people} departments={data.departments} /><label>Название<input name='title' required placeholder='Открытие зала / Подготовка кухни / Уборка / Закрытие' maxLength={200} pattern={String.raw`.*\S.*`} title='Введите название процедуры' /></label><ChecklistFields /><label>До ({zone})<input name='time' type='time' required /></label><label><input type='checkbox' name='require_review' /> Проверка руководителем</label><button>Сохранить чек-лист</button></fieldset></form></details>}
+      {manager && <details className='content-card work-create'><summary><Plus size={17} />Чек-лист по расписанию</summary><form className='work-form' action={form => submit('template', form)}><fieldset disabled={busy}><RecipientFields people={data.people} departments={data.departments} /><label>Название<input name='title' required placeholder='Открытие зала / Подготовка кухни / Уборка / Закрытие' maxLength={200} pattern={String.raw`.*\S.*`} title='Введите название процедуры' /></label><ChecklistFields /><WeekdayFields /><label>До ({zone})<input name='time' type='time' required /></label><label><input type='checkbox' name='require_review' /> Проверка руководителем</label><button>Сохранить чек-лист</button></fieldset></form></details>}
       {data.templates.map(template => {
         const items = Array.isArray(template.items) ? template.items : template.items.split('\n').filter(Boolean)
         const queued = pending.some(item => item.template === template.id)
         return <article className='content-card' key={template.id}>
           <div className='card-title-row'><h2>{template.title}</h2><span className='work-status'>{template.active ? 'Включён' : 'Приостановлен'}</span></div>
-          <p className='card-meta'><span><Clock3 size={14} />Ежедневно до {template.time}</span></p>
+          <p className='card-meta'><span><Clock3 size={14} />{weekdayLabel(template.weekdays)} · до {template.time}</span></p>
           <ol className='checklist-template-items'>{items.map((item, index) => <li key={index}>{item}</li>)}</ol>
           {queued && <p className='work-meta' role='status'>Изменения в очереди</p>}
           {!queued && <details key={template.version}>
@@ -518,7 +523,7 @@ export default function Workspace() {
             <form className='work-form' action={form => submit('editTemplate', form, { template: template.id, version: template.version })}>
               <fieldset disabled={busy}>
                 <label>Название<input name='title' defaultValue={template.title} required maxLength={200} pattern={String.raw`.*\S.*`} /></label>
-                <ChecklistFields initial={items.length ? items : ['']} />
+                <ChecklistFields initial={items.length ? items : ['']} /><WeekdayFields mask={template.weekdays} />
                 <label>До ({zone})<input name='time' type='time' defaultValue={template.time} required /></label>
                 <label><input type='checkbox' name='require_review' defaultChecked={Boolean(template.require_review)} /> Проверка руководителем</label>
                 <button>Сохранить изменения</button>
@@ -527,7 +532,7 @@ export default function Workspace() {
           </details>}
           <div className='work-actions'>
             <button type='button' disabled={busy || queued} className='secondary' onClick={() => send('toggleTemplate', { template: template.id })}>{template.active ? 'Приостановить' : 'Возобновить'}</button>
-            <button type='button' disabled={busy || queued} className='icon-button' title='Удалить чек-лист' aria-label='Удалить чек-лист' onClick={() => { if (window.confirm('Удалить ежедневный чек-лист? Уже созданные задачи останутся.')) send('deleteTemplate', { template: template.id, version: template.version }) }}><Trash2 size={16} /></button>
+            <button type='button' disabled={busy || queued} className='icon-button' title='Удалить чек-лист' aria-label='Удалить чек-лист' onClick={() => { if (window.confirm('Удалить чек-лист по расписанию? Уже созданные задачи останутся.')) send('deleteTemplate', { template: template.id, version: template.version }) }}><Trash2 size={16} /></button>
           </div>
         </article>
       })}

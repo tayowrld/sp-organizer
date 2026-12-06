@@ -66,6 +66,20 @@ export function ChecklistFields({ optional = false, initial = optional ? [] : ['
   </div>
 }
 
+const weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
+
+export function weekdayLabel(mask = 127) {
+  return mask === 127 ? 'Ежедневно' : weekdays.filter((_, day) => mask & (1 << day)).join(', ')
+}
+
+export function WeekdayFields({ mask = 127 }: { mask?: number }) {
+  return <div className='weekday-fields create-full' role='group' aria-label='Дни недели'>
+    <strong>Дни недели</strong><div>{weekdays.map((label, day) => <label key={day}>
+      <input type='checkbox' name='weekday' value={1 << day} defaultChecked={Boolean(mask & (1 << day))} />{label}
+    </label>)}</div>
+  </div>
+}
+
 export function ChecklistProgress({ items }: { items: NonNullable<Task['checklist']> }) {
   const done = items.filter(item => item.checked).length
   const percent = items.length ? Math.round(done / items.length * 100) : 0

@@ -648,3 +648,17 @@ test('разовая задача с пунктами завершается п�
   change(employee, 'complete', item.id)
   assert.equal(task(item.id).workflow, 'выполнена')
 })
+
+test('расписание учитывает выбранные дни и их изменение', () => {
+  const fields = { title: 'Будни', employee: employee.id, time: '10:00', items: ['Открыть'], weekdays: 31 }
+  assert.throws(() => op(manager, 'template', { ...fields, weekdays: 0 }), /день недели/)
+  op(manager, 'template', fields)
+  const template = snapshot(manager).templates.find(item => item.title === 'Будни')
+  const dates = () => db.prepare('SELECT occurrence FROM tasks WHERE template_id = ? ORDER BY occurrence').all(template.id).map(row => row.occurrence)
+  runRecurring(Date.parse('2027-01-08T12:00Z'))
+  runRecurring(Date.parse('2027-01-09T12:00Z'))
+  assert.deepEqual(dates(), ['2027-01-08'])
+  op(manager, 'editTemplate', { ...fields, weekdays: 32, template: template.id, version: template.version })
+  runRecurring(Date.parse('2027-01-09T12:00Z'))
+  assert.deepEqual(dates(), ['2027-01-08', '2027-01-09'])
+})
