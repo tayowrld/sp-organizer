@@ -15,11 +15,13 @@
   },
   "dependencies": {
     "@ikions/icons": "^0.2.1",
+    "@jsquash/webp": "1.5.0",
     "bcryptjs": "^3.0.3",
     "better-sqlite3": "^13.0.3",
     "clsx": "^2.1.1",
     "jose": "^6.2.16",
     "lucide-react": "^1.70.0",
+    "mediabunny": "1.66.5",
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",

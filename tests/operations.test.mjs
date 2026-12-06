@@ -2,7 +2,7 @@ import { test, before, after } from 'node:test'
 import { createRequire } from 'node:module'
 const require = createRequire(import.meta.url)
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, symlinkSync, readdirSync } from 'node:fs'
+import { mkdtempSync, rmSync, symlinkSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import ts from 'typescript'
@@ -74,7 +74,7 @@ test('жизненный цикл требует подтверждений и �
   assert.throws(() => change(employee, 'complete', item.id), /комментарий/)
   assert.throws(() => change(employee, 'complete', item.id, { comment: 'Готово' }), /фотография/)
   change(employee, 'problem', item.id, { comment: 'Нужна помощь' })
-  const photo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aB1sAAAAASUVORK5CYII='
+  const photo = 'data:image/webp;base64,UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoQABAAAgA0JaQAA3AA/vuUAAA='
   change(employee, 'complete', item.id, { comment: 'Готово', photo })
   assert.equal(task(item.id).workflow, 'на проверке')
   assert.throws(() => change(employee, 'approve', item.id), /Нет права/)
@@ -106,7 +106,7 @@ test('задачу отдела может занять только один с
 })
 
 test('задача отдела сохраняет выбранного ответственного и первоначальную фотографию', () => {
-  const item = create({ department, employee: colleague.id, photo: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aB1sAAAAASUVORK5CYII=' })
+  const item = create({ department, employee: colleague.id, photo: 'data:image/webp;base64,UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoQABAAAgA0JaQAA3AA/vuUAAA=' })
   assert.equal(item.department_id, department)
   assert.equal(item.assigned_to, colleague.id)
   assert.equal(item.claimed, 1)
@@ -671,4 +671,23 @@ test('получатель виден для поручения, но недос
     assert.equal(visible.handoverEligible, false)
     assert.equal(snapshot(employee).people.find(person => person.id === colleague.id).handoverEligible, true)
   } finally { db.prepare('UPDATE departments SET accepts_tasks_from_anyone = 0 WHERE id = ?').run(department) }
+})
+
+test('медиа ограничены количеством и длительностью и удаляются вместе с задачей', async () => {
+  const { parseMedia } = require(join(directory, 'compiled/operations/media.js'))
+  const video = name => 'data:video/webm;base64,' + readFileSync(new URL(`./fixtures/${name}.webm`, import.meta.url)).toString('base64')
+  const photo = 'data:image/webp;base64,' + 'UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoQABAAAgA0JaQAA3AA/vuUAAA='
+  await assert.rejects(parseMedia([video('sp-long')]), /до одной минуты/)
+  await assert.rejects(parseMedia(['data:image/png;base64,AAAA']), /WebP и WebM/)
+  const files = await parseMedia([photo, photo, photo, video('sp-short')])
+  const id = randomUUID()
+  const operation = { id, kind: 'create', title: 'Вложения', description: 'Проверить файлы', employee: employee.id, deadline: '2027-01-01T10:00' }
+  applyOperation(manager, operation, files)
+  applyOperation(manager, operation, files)
+  const item = db.prepare('SELECT * FROM tasks WHERE client_id = ?').get(id)
+  assert.equal(snapshot(employee).media.filter(file => file.task_id === item.id).length, 4)
+  assert.equal(snapshot(stranger).media.some(file => file.task_id === item.id), false)
+  assert.throws(() => applyOperation(manager, { ...operation, id: randomUUID(), kind: 'edit', task: item.id, version: 0, priority: 'средний' }, files.slice(0, 1)), /трёх фото/)
+  change(manager, 'delete', item.id)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM task_media WHERE task_id = ?').get(item.id).n, 0)
 })

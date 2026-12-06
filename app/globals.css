@@ -717,3 +717,11 @@ details[open] > .admin-disclosure .person-chevron { transform: rotate(180deg); }
 
 .weekday-fields > div { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .work-form .weekday-fields label { display: inline-flex; flex-direction: row; align-items: center; gap: 4px; padding: 6px; }
+
+.media-fields { display: grid; justify-items: start; gap: 5px; }
+.media-fields small { color: var(--muted-foreground); }
+.media-selection { display: flex; align-items: center; gap: 8px; max-width: 100%; }
+.media-selection span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-media { display: flex; flex-wrap: wrap; gap: 8px; }
+.task-media img { width: 84px; height: 84px; object-fit: cover; border-radius: var(--radius-m); }
+.task-media video { width: min(100%, 360px); max-height: 320px; border-radius: var(--radius-m); }

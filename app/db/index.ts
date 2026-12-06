@@ -119,6 +119,11 @@ db.exec(`
     id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id), actor_id INTEGER NOT NULL REFERENCES users(id),
     action TEXT NOT NULL, comment TEXT NOT NULL DEFAULT '', photo BLOB, mime TEXT, created_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS task_media (
+    id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    mime TEXT NOT NULL CHECK(mime IN ('image/webp', 'video/webm')), bytes BLOB NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS task_media_task ON task_media(task_id);
   CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), kind TEXT NOT NULL, details TEXT NOT NULL, created_at INTEGER NOT NULL
   );

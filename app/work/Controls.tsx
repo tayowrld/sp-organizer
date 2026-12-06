@@ -1,5 +1,6 @@
 'use client'
 
+import Image from 'next/image'
 import { ImagePlus, Plus, X } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { Task } from '../operations'
@@ -15,7 +16,7 @@ export function PhotoField({ required = false }: { required?: boolean }) {
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview) }, [preview])
   return <div className='photo-field'>
     <label htmlFor={id}>Фотография {required && <span>· обязательна</span>}</label>
-    {preview ? <div className='photo-preview'><img src={preview} alt='Выбранная фотография' /><button type='button' className='icon-button' aria-label='Убрать фотографию' onClick={() => { setFile(null); const input = document.getElementById(id) as HTMLInputElement | null; if (input) input.value = '' }}><X size={17} /></button></div> : <span className='photo-placeholder'><ImagePlus size={22} /></span>}
+    {preview ? <div className='photo-preview'><Image unoptimized width={128} height={96} src={preview} alt='Выбранная фотография' /><button type='button' className='icon-button' aria-label='Убрать фотографию' onClick={() => { setFile(null); const input = document.getElementById(id) as HTMLInputElement | null; if (input) input.value = '' }}><X size={17} /></button></div> : <span className='photo-placeholder'><ImagePlus size={22} /></span>}
     <input id={id} type='file' name='photo' accept='image/*,.heic,.heif' capture='environment' aria-required={required} aria-describedby={`${id}-hint`} aria-invalid={Boolean(error)} onChange={event => {
       const input = event.currentTarget
       const selected = input.files?.[0] || null

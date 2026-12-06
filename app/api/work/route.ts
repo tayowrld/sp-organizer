@@ -1,4 +1,5 @@
 import { getUser } from '../../auth/actions'
+import { parseMedia } from '../../operations/media'
 import db from '../../db'
 import { applyOperation, runRecurring, snapshot, WorkError, type Operation } from '../../operations'
 
@@ -16,10 +17,10 @@ export async function POST(request: Request) {
   if (!request.headers.get('origin') || request.headers.get('origin') !== new URL(request.url).origin && request.headers.get('origin') !== process.env.APP_ORIGIN) return Response.json({ error: 'Недопустимый источник запроса' }, { status: 403 })
   const user = await getUser()
   if (!user) return Response.json({ error: 'Войдите в аккаунт' }, { status: 401 })
-  if (Number(request.headers.get('content-length')) > 6000000) return Response.json({ error: 'Слишком большой запрос' }, { status: 413 })
+  if (Number(request.headers.get('content-length')) > 8 * 1024 * 1024) return Response.json({ error: 'Слишком большой запрос' }, { status: 413 })
   try {
     const raw = await request.text()
-    if (raw.length > 6000000) throw new WorkError('Слишком большой запрос', 413)
+    if (raw.length > 8 * 1024 * 1024) throw new WorkError('Слишком большой запрос', 413)
     const input = JSON.parse(raw) as Operation
     if (!input || typeof input !== 'object') throw new WorkError('Некорректный запрос')
     if (Number(input.userId) !== user.id) throw new WorkError('Очередь принадлежит другому аккаунту', 403)
@@ -28,7 +29,11 @@ export async function POST(request: Request) {
       const endpoint = new URL(subscription?.endpoint || '')
       if (endpoint.protocol !== 'https:' || !/^(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|web\.push\.apple\.com|[a-z0-9-]+\.notify\.windows\.com)$/.test(endpoint.hostname) || !subscription.keys?.p256dh || !subscription.keys.auth) throw new WorkError('Недопустимая подписка')
       db.prepare('INSERT INTO subscriptions VALUES (?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, subscription = excluded.subscription').run(endpoint.href, user.id, JSON.stringify(subscription))
-    } else applyOperation(user, input)
+    } else {
+      if (input.media !== undefined && !['create', 'initiative', 'edit'].includes(input.kind)) throw new WorkError('Нельзя прикрепить файлы к этому действию')
+      const media = await parseMedia(input.media).catch(error => { throw new WorkError(error.message) })
+      applyOperation(user, input, media)
+    }
     runRecurring()
     return Response.json({ ok: true })
   } catch (error) {

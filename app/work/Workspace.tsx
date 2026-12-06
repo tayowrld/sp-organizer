@@ -8,7 +8,10 @@ import TaskCalendar from './TaskCalendar'
 import TaskPriority, { PriorityField } from './TaskPriority'
 import { projectTasks } from './projection'
 import { taskState } from './task-state'
-import { ChecklistFields, ChecklistProgress, WeekdayFields, weekdayLabel, PhotoField, RecipientFields, ResultForm } from './Controls'
+import { ChecklistFields, ChecklistProgress, WeekdayFields, weekdayLabel, RecipientFields, ResultForm } from './Controls'
+import Image from 'next/image'
+import MediaFields from './MediaFields'
+import { readVideo } from './video'
 import { readPhoto } from './photo'
 import { assignableEmployee, taskLinkIntent } from './links'
 import { defaultTimeZoneOffset, localDateTime, timeZoneLabel } from '../dates'
@@ -153,6 +156,7 @@ export default function Workspace() {
   const [toast, setToast] = useState<ToastMessage | null>(null)
   const [pending, setPending] = useState<Pending[]>([])
   const [busy, setBusy] = useState(false)
+  const [compression, setCompression] = useState('')
   const [sessionExpired, setSessionExpired] = useState(false)
   const [queueError, setQueueError] = useState<{ id: string; message: string } | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
@@ -215,6 +219,9 @@ export default function Workspace() {
             const queued = await readLocal<Pending[]>('queue')
             if (!queued?.some(item => item.id === operation.id)) continue
             const payload = operation.timeZoneOffset === undefined && ('deadline' in operation || operation.kind === 'shift') ? { ...operation, timeZoneOffset: defaultTimeZoneOffset } : operation
+            if (typeof payload.photo === 'string' && /^data:image\/(jpeg|png);base64,/.test(payload.photo)) {
+              payload.photo = await readPhoto(await (await fetch(payload.photo)).blob())
+            }
             const response = await fetch('/api/work', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
             checkSession(response)
             if (!response.ok) {
@@ -338,6 +345,19 @@ export default function Workspace() {
       delete fields.photo
       delete fields.action
       if (file instanceof File && file.size) fields.photo = await readPhoto(file)
+      delete fields.media_file
+      const media: string[] = []
+      for (const selected of form.getAll('media_file')) {
+        if (!(selected instanceof File)) continue
+        if (selected.type.startsWith('video/')) {
+          setCompression('Подготовка видео…')
+          media.push(await readVideo(selected, percent => setCompression(`Сжатие видео · ${percent}%`)))
+        } else {
+          setCompression('Сжатие фотографии…')
+          media.push(await readPhoto(selected))
+        }
+      }
+      if (media.length) fields.media = media
       const localTask = data?.tasks.find(task => task.id === extra.task && task.id < 0)
       if (state.current?.user.id !== userId) return
       const timeZoneOffset = fields.deadline !== undefined || kind === 'shift' ? serverData?.timeZoneOffset ?? defaultTimeZoneOffset : undefined
@@ -350,7 +370,7 @@ export default function Workspace() {
       if (navigator.onLine) void sync(true)
     } catch (error) {
       setToast({ message: error instanceof DOMException ? 'Не удалось сохранить действие. Проверьте доступное место и разрешения браузера.' : error instanceof Error ? error.message : 'Не удалось сохранить действие на устройстве', tone: 'error' })
-    } finally { saveLock.current = false; setBusy(false) }
+    } finally { saveLock.current = false; setBusy(false); setCompression('') }
   }
 
   async function removePending(id: string) {
@@ -453,6 +473,9 @@ export default function Workspace() {
     const editable = task.created_by === data!.user.id
     const events = data!.events.filter(event => event.task_id === task.id)
     const photos = events.filter(event => event.has_photo)
+    const media = (data!.media ?? []).filter(file => file.task_id === task.id)
+    const availablePhotos = Math.max(0, 3 - media.filter(file => file.mime === 'image/webp').length - photos.filter(event => event.action === 'Задача создана').length)
+    const availableVideos = Number(!media.some(file => file.mime === 'video/webm'))
     return <article className='work-task-detail' key={task.client_id ?? task.id}>
       <div className='work-heading'><div className='work-task-title'><span className='work-task-mark'><CheckCircle2 size={19} /></span><h2 id={inline ? undefined : 'task-dialog-title'}>{task.title}</h2></div><span className={overdue(task) ? 'work-status urgent' : 'work-status'}>{task.workflow}{overdue(task) ? ' · Просрочена' : ''}</span></div>
       <p className='work-meta'>{task.initiative ? 'Личная инициатива' : `Поручение · ${names(task.created_by)}`}</p>
@@ -468,13 +491,16 @@ export default function Workspace() {
       {task.require_comment || task.require_photo || task.require_review ? <p className='work-requirements'>Для результата: {[task.require_comment && 'комментарий', task.require_photo && 'фотография', task.require_review && 'проверка результата'].filter(Boolean).join(', ')}</p> : null}
       {queued && <p className='work-queued' role='status'>Изменения ещё не отправлены</p>}
       {typeof task.deadline === 'string' && <p role='alert'>Руководителю нужно указать точную дату для расчёта просрочки.</p>}
-      {photos.length > 0 && <div className='work-attachments' aria-label='Фотографии задачи'>{photos.map(event => <a href={`/api/photos/${event.id}`} target='_blank' rel='noreferrer' key={event.id}><img src={`/api/photos/${event.id}`} alt={event.action} loading='lazy' /><span><ImagePlus size={14} />{event.action}</span></a>)}</div>}
+      {media.length > 0 && <div className='task-media' aria-label='Вложения задачи'>{media.map(file => file.mime === 'video/webm'
+        ? <video key={file.id} src={`/api/media/${file.id}`} controls playsInline preload='metadata' aria-label='Видео задачи' />
+        : <a key={file.id} href={`/api/media/${file.id}`} target='_blank' rel='noreferrer'><Image unoptimized width={84} height={84} src={`/api/media/${file.id}`} loading='lazy' alt='Фотография задачи' /></a>)}</div>}
+      {photos.length > 0 && <div className='work-attachments' aria-label='Фотографии задачи'>{photos.map(event => <a href={`/api/photos/${event.id}`} target='_blank' rel='noreferrer' key={event.id}><Image unoptimized width={160} height={120} src={`/api/photos/${event.id}`} alt={event.action} loading='lazy' /><span><ImagePlus size={14} />{event.action}</span></a>)}</div>}
       <div className='work-detail-columns'>
         <aside className='work-history'><h3><History size={17} />История <span>{events.length}</span></h3>{events.map(event => <div className='work-event' key={event.id}><b>{event.action}</b><p>{event.name} · {date(event.created_at)}</p>{event.comment && <p>{event.comment}</p>}{event.has_photo ? <a href={`/api/photos/${event.id}`} target='_blank' rel='noreferrer'>Открыть фотографию</a> : null}</div>)}{!events.length && <p>Записей пока нет.</p>}</aside>
         <div className='work-task-actions'><fieldset disabled={busy}>
           {task.workflow === 'новая' && (owner || !task.claimed && data!.departments.some(item => item.id === task.department_id)) ? <button className='work-main-action' onClick={() => send('accept', { task: task.id, version: task.version })}>Принять в работу<ArrowRight size={17} /></button> : null}
           {(owner && task.workflow !== 'выполнена' && !(task.checklist?.length && task.workflow === 'новая') || reviewer && task.workflow === 'на проверке') ? <section className='work-result-panel'><h3>{reviewer && task.workflow === 'на проверке' ? 'Проверка результата' : 'Результат или проблема'}</h3><ResultForm task={task} owner={Boolean(owner)} reviewer={Boolean(reviewer)} busy={busy} onSubmit={submit} /></section> : null}
-          {editable && <details><summary>Изменить задачу</summary><form className='work-form' action={form => submit('edit', form, { task: task.id, version: task.version })}><label>Название<input name='title' required maxLength={200} defaultValue={task.title} /></label><label>Описание<textarea name='description' required maxLength={4000} defaultValue={task.description} /></label><label>Срок ({zone})<input type='datetime-local' name='deadline' required key={offset} defaultValue={typeof task.deadline === 'number' ? localDateTime(task.deadline, offset).slice(0, 16) : ''} /></label>{reminderField(task.reminder_hours)}<PriorityField priority={task.priority} /><button>Сохранить задачу</button></form></details>}
+          {editable && <details key={task.version}><summary>Изменить задачу</summary><form className='work-form' onSubmit={event => { event.preventDefault(); void submit('edit', new FormData(event.currentTarget), { task: task.id, version: task.version }) }}><label>Название<input name='title' required maxLength={200} defaultValue={task.title} /></label><label>Описание<textarea name='description' required maxLength={4000} defaultValue={task.description} /></label><label>Срок ({zone})<input type='datetime-local' name='deadline' required key={offset} defaultValue={typeof task.deadline === 'number' ? localDateTime(task.deadline, offset).slice(0, 16) : ''} /></label>{reminderField(task.reminder_hours)}<PriorityField priority={task.priority} /><MediaFields photos={availablePhotos} videos={availableVideos} /><button>Сохранить задачу</button></form></details>}
           {editable && <details><summary>Перенести срок</summary><form className='work-form' action={form => submit('reschedule', form, { task: task.id, version: task.version })}><label>Новый срок ({zone})<input type='datetime-local' name='deadline' required /></label><label>Причина<textarea name='comment' required /></label><button>Сохранить срок</button></form></details>}
           {Boolean(task.deletion_requested) && <div className='work-handover'><p>Запрошено удаление. Причина указана в истории.</p>{editable && <form className='work-form' action={form => submit('denyDelete', form, { task: task.id, version: task.version })}><label>Причина отказа<textarea name='comment' required /></label><button>Отклонить запрос</button></form>}</div>}
           {owner && !editable && !task.deletion_requested && <details><summary>Попросить автора удалить</summary><form className='work-form' action={form => submit('requestDelete', form, { task: task.id, version: task.version })}><label>Причина<textarea name='comment' required maxLength={4000} /></label><button>Отправить запрос</button></form></details>}
@@ -588,11 +614,12 @@ export default function Workspace() {
           <PriorityField />
           {activeCreateKind === 'create' && <label>Смена<select name='shift'><option value=''>Без смены</option>{data.shifts.filter(shift => !shift.closed_at && (data.user.is_superadmin || shift.created_by === data.user.id || shift.owner_id === data.user.id)).map(shift => <option key={shift.id} value={shift.id}>{shift.title} · {date(shift.starts_at)}</option>)}</select></label>}
           <ChecklistFields optional />
-          <PhotoField />{activeCreateKind === 'create' && requirements}<button type='submit'>{activeCreateKind === 'initiative' ? 'Создать инициативу' : 'Назначить задачу'}</button>
+          <MediaFields />{activeCreateKind === 'create' && requirements}<button type='submit'>{activeCreateKind === 'initiative' ? 'Создать инициативу' : 'Назначить задачу'}</button>
         </fieldset></form>
       </section>
     </div>}
     {selected && <div className='task-dialog-backdrop' onMouseDown={event => { if (event.target === event.currentTarget) setSelectedTask(null) }}><section className='task-dialog' role='dialog' aria-modal='true' aria-labelledby='task-dialog-title'><span className='sheet-handle' aria-hidden='true' /><button className='task-dialog-close icon-button' aria-label='Закрыть задачу' onClick={() => setSelectedTask(null)}><X size={21} /></button>{taskCard(selected)}</section></div>}
+    {compression && <div className='work-toast' role='status'>{compression}</div>}
     <Toast value={toast} onDismiss={setToast}>{pending.length > 0 && <button className='secondary' onClick={() => { setSelectedTask(null); setCreateOpen(false); const queue = document.querySelector<HTMLDetailsElement>('#sync-queue'); if (queue) { queue.open = true; queue.scrollIntoView({ behavior: 'smooth' }) } setToast(null) }}>Очередь</button>}</Toast>
   </div>
 }

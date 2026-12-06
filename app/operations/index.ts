@@ -1,4 +1,5 @@
 import db from '../db'
+import { webp, type TaskMedia } from './media'
 import { canAssignTask, canCreateTaskFor, getDepartment, getPerson, type Person } from '../people'
 import { localDateTime, parseDeadline, timeZoneOffsets } from '../dates'
 import { getQuietHours, isClockTime } from './quiet-hours'
@@ -140,7 +141,16 @@ function reminderHours(value: unknown) {
   return hours
 }
 
-function addTask(user: Person, input: Operation, offset: number) {
+function saveMedia(taskId: number, files: TaskMedia[]) {
+  if (!files.length) return
+  const existing = db.prepare('SELECT mime FROM task_media WHERE task_id = ? UNION ALL SELECT mime FROM task_events WHERE task_id = ? AND action = ? AND photo IS NOT NULL').all(taskId, taskId, 'Задача создана') as { mime: string }[]
+  const all = [...existing, ...files]
+  if (all.filter(file => file.mime.startsWith('image/')).length > 3 || all.filter(file => file.mime === 'video/webm').length > 1) fail('К задаче можно прикрепить до трёх фото и одного видео')
+  const insert = db.prepare('INSERT INTO task_media (task_id, mime, bytes) VALUES (?, ?, ?)')
+  for (const file of files) insert.run(taskId, file.mime, file.bytes)
+}
+
+function addTask(user: Person, input: Operation, offset: number, media: TaskMedia[]) {
   const initiative = input.kind === 'initiative'
   const target = initiative ? { employee: user.id, department: null, claimed: 1 } : recipient(user, input)
   const title = text(input.title, 200)
@@ -157,32 +167,32 @@ function addTask(user: Person, input: Operation, offset: number) {
   const items = checklistItems(input.items)
   db.prepare('UPDATE tasks SET client_id = ?, checklist_items = ? WHERE id = ?').run(input.id, items.length ? JSON.stringify(items.map(text => ({ text, checked: false }))) : null, result.lastInsertRowid)
   audit(Number(result.lastInsertRowid), user.id, 'Задача создана', '', photo, mime)
+  saveMedia(Number(result.lastInsertRowid), media)
   for (const id of new Set([user.id, ...(target.department ? departmentMembers(target.department).map(person => person.id) : [target.employee])])) notify(id, `Новая задача: ${title}`)
 }
 function attachment(value: unknown) {
   if (!value) return { photo: null, mime: null }
-  const match = typeof value === 'string' && value.match(/^data:(image\/(?:jpeg|png|webp));base64,([\s\S]+)$/)
-  if (!match) return fail('Допустимы фотографии JPEG, PNG или WebP')
-  const photo = Buffer.from(match[2].replace(/\s/g, ''), 'base64')
-  if (photo.length > 4 * 1024 * 1024) fail('Фотография должна быть меньше 4 МБ')
-  const valid = match[1] === 'image/jpeg' ? photo.subarray(0, 3).equals(Buffer.from([255, 216, 255])) : match[1] === 'image/png' ? photo.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) : photo.toString('ascii', 0, 4) === 'RIFF' && photo.toString('ascii', 8, 12) === 'WEBP'
-  if (!valid) fail('Файл не является фотографией указанного формата')
-  return { photo, mime: match[1] }
+  const match = typeof value === 'string' && /^data:image\/webp;base64,([A-Za-z0-9+/]+=*)$/.exec(value)
+  if (!match) return fail('Требуется сжатая фотография WebP')
+  const photo = Buffer.from(match[1], 'base64')
+  if (photo.length > 384 * 1024 || !webp(photo)) fail('Недопустимый файл WebP')
+  return { photo, mime: 'image/webp' }
 }
-export function applyOperation(user: Person, input: Operation) {
+export function applyOperation(user: Person, input: Operation, media: TaskMedia[] = []) {
   if (!user.is_active) fail('Пользователь отключён', 403)
   if (!/^[\w-]{16,80}$/.test(input.id)) fail('Некорректный идентификатор операции')
   return db.transaction(() => {
     if (db.prepare('SELECT id FROM operations WHERE id = ? AND user_id = ?').get(input.id, user.id)) return
     user = getPerson(user.id)!
     if (!user?.is_active) fail('Доступ изменён', 403)
+    if (input.photo && !['create', 'initiative', 'complete', 'problem', 'approve', 'reject'].includes(input.kind)) fail('Фотография недоступна для этого действия')
     let privateAction = input.kind === 'initiative'
     let noticeId: number | undefined
     const savedOffset = getQuietHours().timezone_offset
     const rawOffset = input.timeZoneOffset
     const offset = rawOffset === undefined ? savedOffset : typeof rawOffset === 'string' && /^-?\d+$/.test(rawOffset) ? Number(rawOffset) : rawOffset
     if (typeof offset !== 'number' || !timeZoneOffsets.includes(offset)) fail('Выберите часовой пояс')
-    if (input.kind === 'create' || input.kind === 'initiative') addTask(user, input, offset)
+    if (input.kind === 'create' || input.kind === 'initiative') addTask(user, input, offset, media)
     else if (input.kind === 'superadmin') {
       if (!user.is_superadmin) fail('Назначать главных администраторов может только главный администратор', 403)
       const target = getPerson(number(input.person))
@@ -285,12 +295,15 @@ export function applyOperation(user: Person, input: Operation) {
         if (input.kind === 'delete') {
           const pending = db.prepare('SELECT to_id FROM handovers WHERE task_id = ? AND accepted_at IS NULL').get(task.id) as { to_id: number } | undefined
           if (pending) notify(pending.to_id, `Задача удалена, передача отменена: ${task.title}`)
+          db.prepare('DELETE FROM task_media WHERE task_id = ?').run(task.id)
+          db.prepare('UPDATE task_events SET photo = NULL, mime = NULL WHERE task_id = ? AND photo IS NOT NULL').run(task.id)
           db.prepare('UPDATE tasks SET deleted = 1, deletion_requested = 0 WHERE id = ?').run(task.id)
           db.prepare('DELETE FROM handovers WHERE task_id = ? AND accepted_at IS NULL').run(task.id)
         } else {
           const deadline = parseDeadline(text(input.deadline), offset)
           const title = text(input.title, 200), description = text(input.description), priority = text(input.priority)
           if (!title || !description || deadline === null || !['низкий', 'средний', 'высокий'].includes(priority)) fail('Проверьте название, описание, срок и приоритет')
+          saveMedia(task.id, media)
           if (input.reminder_hours !== undefined) db.prepare('UPDATE tasks SET reminder_hours = ? WHERE id = ?').run(reminderHours(input.reminder_hours), task.id)
           db.prepare('UPDATE tasks SET title = ?, description = ?, deadline = ?, priority = ? WHERE id = ?').run(title, description, deadline, priority, task.id)
         }
@@ -372,6 +385,7 @@ export function applyOperation(user: Person, input: Operation) {
         for (const id of new Set(interested)) notify(id, `${user.name}: ${labels[input.kind]} — ${task.title}${comment ? ` · ${comment}` : ''}`)      }
     }
     const details: Operation = { ...input, noticeId, private: privateAction }
+    delete details.media
     delete details.photo
     db.prepare('INSERT INTO audit_log (user_id, kind, details, created_at) VALUES (?, ?, ?, ?)').run(user.id, input.kind, JSON.stringify(details), Date.now())
     db.prepare('INSERT INTO operations VALUES (?, ?)').run(input.id, user.id)
@@ -447,6 +461,7 @@ export function snapshot(user: Person) {
     people,
     departments: (db.prepare('SELECT * FROM departments').all() as { id: number; name: string }[]).filter(department => user.is_superadmin || getDepartment(user)?.id === department.id).map(department => ({ ...department, assignable: managesDepartment(user, department.id) })),
     events: (db.prepare('SELECT e.id, e.task_id, e.actor_id, u.name, e.action, e.comment, e.photo IS NOT NULL AS has_photo, e.created_at FROM task_events e JOIN users u ON e.actor_id = u.id ORDER BY e.id DESC').all() as { task_id: number }[]).filter(event => ids.has(event.task_id)),
+    media: (db.prepare('SELECT id, task_id, mime FROM task_media ORDER BY id').all() as { id: number; task_id: number; mime: string }[]).filter(file => ids.has(file.task_id)),
     notices,
     acknowledgements: noticeIds.size ? (db.prepare('SELECT a.update_id, u.name FROM acknowledgements a JOIN users u ON u.id = a.user_id').all() as { update_id: number; name: string }[]).filter(row => noticeIds.has(row.update_id)) : [],
     shifts: (db.prepare('SELECT * FROM shifts ORDER BY starts_at DESC').all() as { owner_id: number; created_by: number; department_id: number | null }[]).filter(shift => user.is_superadmin || shift.owner_id === user.id || shift.created_by === user.id || shift.department_id && shift.department_id === getDepartment(user)?.id),
