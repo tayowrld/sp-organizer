@@ -350,8 +350,14 @@ export default function Workspace() {
         delete fields.notice_department
       }
       if (isTaskCreation(kind) || kind === 'template' || kind === 'editTemplate') {
-        fields.items = form.getAll('checklist_item').map(item => String(item).trim())
+        const items = form.getAll('checklist_item').map(item => String(item).trim())
+        fields.items = isTaskCreation(kind) ? items.filter(Boolean) : items
         delete fields.checklist_item
+      }
+      const targetTask = data?.tasks.find(task => task.id === extra.task)
+      if ((isTaskCreation(kind) || kind === 'edit') && !String(fields.description ?? '').trim()) {
+        const items = kind === 'edit' ? targetTask?.checklist : fields.items
+        if (!Array.isArray(items) || !items.length) throw new Error('Добавьте описание или хотя бы один пункт')
       }
       if (kind === 'template' || kind === 'editTemplate') {
         fields.weekdays = form.getAll('weekday').reduce<number>((mask, day) => mask | Number(day), 0)
@@ -375,7 +381,6 @@ export default function Workspace() {
         }
       }
       if (media.length) fields.media = media
-      const targetTask = data?.tasks.find(task => task.id === extra.task)
       if (state.current?.user.id !== userId) return
       const timeZoneOffset = fields.deadline !== undefined || kind === 'shift' ? serverData?.timeZoneOffset ?? defaultTimeZoneOffset : undefined
       const subject = targetTask?.title ?? data?.notices.find(item => item.id === extra.notice)?.title
@@ -502,7 +507,7 @@ export default function Workspace() {
     return <article className='work-task-detail' key={task.client_id ?? task.id}>
       <div className='work-heading'><div className='work-task-title'><span className='work-task-mark'><CheckCircle2 size={19} /></span><h2 id={inline ? undefined : 'task-dialog-title'}>{task.title}</h2></div><span className={overdue(task) ? 'work-status urgent' : 'work-status'}>{task.workflow}{overdue(task) ? ' · Просрочена' : ''}</span></div>
       <p className='work-meta'>{task.initiative ? 'Личная инициатива' : `Поручение · ${names(task.created_by)}`}{task.id > 0 && ` · №${task.id}`}</p>
-      <p className='work-description'>{task.description}</p>
+      {task.description && <p className='work-description'>{task.description}</p>}
       {task.checklist && task.checklist.length > 0 && <fieldset className='task-checklist' disabled={busy || !owner || !['в работе', 'проблема'].includes(task.workflow)}>
         <legend>Пункты чек-листа</legend>
         <ChecklistProgress items={task.checklist} />
@@ -523,7 +528,7 @@ export default function Workspace() {
         <div className='work-task-actions'><fieldset disabled={busy}>
           {task.workflow === 'новая' && (owner || !task.claimed && data!.departments.some(item => item.id === task.department_id)) ? <button className='work-main-action' onClick={() => send('accept', { task: task.id, version: task.version })}>Принять в работу<ArrowRight size={17} /></button> : null}
           {(owner && task.workflow !== 'выполнена' && !(task.checklist?.length && task.workflow === 'новая') || reviewer && task.workflow === 'на проверке') ? <section className='work-result-panel'><h3>{reviewer && task.workflow === 'на проверке' ? 'Проверка результата' : 'Результат или проблема'}</h3><ResultForm task={task} owner={Boolean(owner)} reviewer={Boolean(reviewer)} busy={busy} onSubmit={submit} /></section> : null}
-          {editable && <details key={task.version}><summary>Изменить задачу</summary><form className='work-form' onSubmit={event => { event.preventDefault(); void submit('edit', new FormData(event.currentTarget), { task: task.id, version: task.version }) }}><label>Название<input name='title' required maxLength={200} defaultValue={task.title} /></label><label>Описание<textarea name='description' required maxLength={4000} defaultValue={task.description} /></label><label>Срок ({zone})<input type='datetime-local' name='deadline' required key={offset} defaultValue={typeof task.deadline === 'number' ? localDateTime(task.deadline, offset).slice(0, 16) : ''} /></label>{reminderField(task.reminder_hours)}<PriorityField priority={task.priority} /><MediaFields photos={availablePhotos} videos={availableVideos} /><button>Сохранить задачу</button></form></details>}
+          {editable && <details key={task.version}><summary>Изменить задачу</summary><form className='work-form' onSubmit={event => { event.preventDefault(); void submit('edit', new FormData(event.currentTarget), { task: task.id, version: task.version }) }}><label>Название<input name='title' required maxLength={200} defaultValue={task.title} /></label><label>Описание<textarea name='description' required={!task.checklist?.length} maxLength={4000} defaultValue={task.description} /></label><label>Срок ({zone})<input type='datetime-local' name='deadline' required key={offset} defaultValue={typeof task.deadline === 'number' ? localDateTime(task.deadline, offset).slice(0, 16) : ''} /></label>{reminderField(task.reminder_hours)}<PriorityField priority={task.priority} /><MediaFields photos={availablePhotos} videos={availableVideos} /><button>Сохранить задачу</button></form></details>}
           {editable && <details><summary>Перенести срок</summary><form className='work-form' action={form => submit('reschedule', form, { task: task.id, version: task.version })}><label>Новый срок ({zone})<input type='datetime-local' name='deadline' required /></label><label>Причина<textarea name='comment' required /></label><button>Сохранить срок</button></form></details>}
           {Boolean(task.deletion_requested) && <div className='work-handover'><p>Запрошено удаление. Причина указана в истории.</p>{editable && <form className='work-form' action={form => submit('denyDelete', form, { task: task.id, version: task.version })}><label>Причина отказа<textarea name='comment' required /></label><button>Отклонить запрос</button></form>}</div>}
           {owner && !editable && !task.deletion_requested && <details><summary>Попросить автора удалить</summary><form className='work-form' action={form => submit('requestDelete', form, { task: task.id, version: task.version })}><label>Причина<textarea name='comment' required maxLength={4000} /></label><button>Отправить запрос</button></form></details>}
@@ -633,12 +638,12 @@ export default function Workspace() {
         <form key={activeCreateKind} className='work-form' onSubmit={event => { event.preventDefault(); void submit(activeCreateKind, new FormData(event.currentTarget)) }}><fieldset disabled={busy}>
           {activeCreateKind === 'create' && <RecipientFields people={data.people} departments={data.departments} employee={createEmployee} task />}
           <label className='create-full'>Название<input name='title' required maxLength={200} /></label>
-          <label>Описание<textarea name='description' required maxLength={4000} /></label>
+          <label>Описание<textarea name='description' maxLength={4000} /><small>Заполните описание или добавьте хотя бы один пункт.</small></label>
+          <ChecklistFields optional />
           <label>Срок ({zone})<input name='deadline' type='datetime-local' required /></label>
           {reminderField()}
           <PriorityField />
           {activeCreateKind === 'create' && <label>Смена<select name='shift'><option value=''>Без смены</option>{data.shifts.filter(shift => !shift.closed_at && (data.user.is_superadmin || shift.created_by === data.user.id || shift.owner_id === data.user.id)).map(shift => <option key={shift.id} value={shift.id}>{shift.title} · {date(shift.starts_at)}</option>)}</select></label>}
-          <ChecklistFields optional />
           <MediaFields />{activeCreateKind === 'create' && requirements}<button type='submit'>{activeCreateKind === 'initiative' ? 'Создать инициативу' : 'Назначить задачу'}</button>
         </fieldset></form>
       </section>

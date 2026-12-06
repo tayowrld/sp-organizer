@@ -31,7 +31,7 @@ export function ChecklistFields({ optional = false, initial = optional ? [] : ['
   return <div className='checklist-fields create-full'>
     {rows.length > 0 && <strong>Пункты чек-листа</strong>}
     {rows.map((id, index) => <div className='checklist-field' key={id}>
-      <input name='checklist_item' defaultValue={initial[id] ?? ''} aria-label={`Пункт ${index + 1}`} placeholder={`Пункт ${index + 1}`} maxLength={4000} pattern={String.raw`.*\S.*`} title='Введите текст пункта' required ref={input => {
+      <input name='checklist_item' defaultValue={initial[id] ?? ''} aria-label={`Пункт ${index + 1}`} placeholder={`Пункт ${index + 1}`} maxLength={4000} pattern={optional ? undefined : String.raw`.*\S.*`} title='Введите текст пункта' required={!optional} ref={input => {
         if (input && focusRow.current === id) { input.focus(); focusRow.current = null }
       }} />
       <button type='button' className='icon-button' aria-label={`Удалить пункт ${index + 1}`} disabled={!optional && rows.length === 1} onClick={() => setRows(rows.filter(row => row !== id))}><X size={17} /></button>

@@ -707,3 +707,15 @@ test('удаление задачи очищает фотографии из о�
   change(manager, 'delete', item.id)
   assert.equal(count(), 0)
 })
+
+test('задача принимает описание, пункты или оба и проверяет это при редактировании', () => {
+  const item = create({ description: '', items: ['Кухня'] })
+  const edit = { title: item.title, description: '', deadline: '2027-01-03T11:00', priority: item.priority }
+  change(manager, 'edit', item.id, edit)
+  assert.equal(task(item.id).description, '')
+  assert.equal(JSON.parse(task(item.id).checklist_items)[0].text, 'Кухня')
+  const plain = create({ description: 'Проверить кухню' })
+  assert.throws(() => change(manager, 'edit', plain.id, { ...edit, description: '   ' }), /описание или хотя бы один пункт/)
+  assert.throws(() => create({ description: '   ', items: [] }), /описание или хотя бы один пункт/)
+  assert.equal(create({ description: 'План', items: ['Бар'] }).description, 'План')
+})

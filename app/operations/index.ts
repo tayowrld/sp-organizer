@@ -157,7 +157,9 @@ function addTask(user: Person, input: Operation, offset: number, media: TaskMedi
   const title = text(input.title, 200)
   const description = text(input.description)
   const deadline = parseDeadline(text(input.deadline), offset)
-  if (!title || !description || deadline === null) fail('Заполните название, описание и корректный срок')
+  const items = checklistItems(input.items)
+  if (!description && !items.length) fail('Добавьте описание или хотя бы один пункт')
+  if (!title || deadline === null) fail('Заполните название и корректный срок')
   const shiftId = number(input.shift) || null
   if (shiftId && !db.prepare('SELECT id FROM shifts WHERE id = ? AND closed_at IS NULL AND (created_by = ? OR owner_id = ? OR ? = 1)').get(shiftId, user.id, user.id, user.is_superadmin)) fail('Смена недоступна')
   const priority = ['низкий', 'средний', 'высокий'].includes(String(input.priority)) ? String(input.priority) : 'средний'
@@ -165,7 +167,6 @@ function addTask(user: Person, input: Operation, offset: number, media: TaskMedi
   const result = db.prepare(`INSERT INTO tasks (title, description, deadline, status, priority, assigned_to, created_by, department_id, claimed, require_comment, require_photo, require_review, shift_id) VALUES (?, ?, ?, 'новая', ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(title, description, deadline, priority, target.employee, user.id, target.department, target.claimed, input.require_comment ? 1 : 0, input.require_photo ? 1 : 0, initiative ? 0 : input.require_review ? 1 : 0, initiative ? null : shiftId)
   db.prepare('UPDATE tasks SET reminder_hours = ? WHERE id = ?').run(reminderHours(input.reminder_hours), result.lastInsertRowid)
   if (initiative) db.prepare('UPDATE tasks SET initiative = 1 WHERE id = ?').run(result.lastInsertRowid)
-  const items = checklistItems(input.items)
   db.prepare('UPDATE tasks SET client_id = ?, checklist_items = ? WHERE id = ?').run(input.id, items.length ? JSON.stringify(items.map(text => ({ text, checked: false }))) : null, result.lastInsertRowid)
   audit(Number(result.lastInsertRowid), user.id, 'Задача создана', '', photo, mime)
   saveMedia(Number(result.lastInsertRowid), media)
@@ -302,7 +303,8 @@ export function applyOperation(user: Person, input: Operation, media: TaskMedia[
         } else {
           const deadline = parseDeadline(text(input.deadline), offset)
           const title = text(input.title, 200), description = text(input.description), priority = text(input.priority)
-          if (!title || !description || deadline === null || !['низкий', 'средний', 'высокий'].includes(priority)) fail('Проверьте название, описание, срок и приоритет')
+          if (!description && !taskChecklist(task)?.length) fail('Добавьте описание или хотя бы один пункт')
+          if (!title || deadline === null || !['низкий', 'средний', 'высокий'].includes(priority)) fail('Проверьте название, срок и приоритет')
           saveMedia(task.id, media)
           if (input.reminder_hours !== undefined) db.prepare('UPDATE tasks SET reminder_hours = ? WHERE id = ?').run(reminderHours(input.reminder_hours), task.id)
           db.prepare('UPDATE tasks SET title = ?, description = ?, deadline = ?, priority = ? WHERE id = ?').run(title, description, deadline, priority, task.id)
