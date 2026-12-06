@@ -626,3 +626,15 @@ test('часовой пояс организации применяется к �
   assert.equal(pushLifetime(getQuietHours(), at('2027-01-02T05:29Z')), null)
   assert.equal(pushLifetime(getQuietHours(), at('2027-01-02T05:30Z')), 3600)
 })
+
+test('свободная постановка ограничена коллегами своего отдела', () => {
+  const fields = { title: 'Вынести мусор', description: 'До открытия', employee: colleague.id, deadline: '2026-12-10T09:00' }
+  assert.throws(() => op(employee, 'create', fields), /Нет права/)
+  db.prepare('UPDATE departments SET can_assign_within = 1 WHERE id = ?').run(department)
+  try {
+    assert.equal(snapshot(employee).people.find(person => person.id === colleague.id).taskAssignable, true)
+    op(employee, 'create', fields)
+    assert.throws(() => op(stranger, 'create', fields), /Нет права/)
+    assert.throws(() => op(employee, 'create', { ...fields, employee: stranger.id }), /Нет права/)
+  } finally { db.prepare('UPDATE departments SET can_assign_within = 0 WHERE id = ?').run(department) }
+})

@@ -181,10 +181,10 @@ export function applyOperation(user: Person, input: Operation) {
       if (!enabled && target.is_superadmin && (db.prepare('SELECT COUNT(*) AS n FROM users WHERE is_superadmin = 1 AND is_active = 1').get() as { n: number }).n <= 1) fail('Нельзя снять права последнего главного администратора')
       db.prepare('UPDATE users SET is_superadmin = ? WHERE id = ?').run(Number(enabled), target.id)
       for (const id of new Set([target.id, user.id, ...(db.prepare('SELECT id FROM users WHERE is_superadmin = 1 AND is_active = 1').all() as { id: number }[]).map(person => person.id)])) notify(id, `${user.name}: ${enabled ? 'назначен главным администратором' : 'сняты права главного администратора'} — ${target.name}`)
-    } else if (input.kind === 'departmentPublishing' || input.kind === 'departmentDelegation' || input.kind === 'departmentTaskIntake') {
+    } else if (input.kind === 'departmentPublishing' || input.kind === 'departmentDelegation' || input.kind === 'departmentTaskIntake' || input.kind === 'departmentAssignment') {
       if (!user.is_superadmin) fail('Настраивать права отделов может только главный администратор', 403)
       if (typeof input.enabled !== 'boolean') fail('Укажите, включено ли право отдела')
-      const settings = { departmentPublishing: 'can_publish_notices', departmentDelegation: 'can_delegate_freely', departmentTaskIntake: 'accepts_tasks_from_anyone' }
+      const settings = { departmentPublishing: 'can_publish_notices', departmentDelegation: 'can_delegate_freely', departmentTaskIntake: 'accepts_tasks_from_anyone', departmentAssignment: 'can_assign_within' }
       const setting = settings[input.kind]
       const result = db.prepare(`UPDATE departments SET ${setting} = ? WHERE id = ?`).run(Number(input.enabled), number(input.department))
       if (!result.changes) fail('Отдел не найден', 404)

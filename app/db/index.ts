@@ -76,6 +76,7 @@ db.transaction(() => {
   const columns = db.prepare('PRAGMA table_info(departments)').all() as { name: string }[]
   if (!columns.some(column => column.name === 'can_publish_notices')) db.exec('ALTER TABLE departments ADD COLUMN can_publish_notices INTEGER NOT NULL DEFAULT 0 CHECK(can_publish_notices IN (0, 1))')
   if (!columns.some(column => column.name === 'can_delegate_freely')) db.exec('ALTER TABLE departments ADD COLUMN can_delegate_freely INTEGER NOT NULL DEFAULT 0 CHECK(can_delegate_freely IN (0, 1))')
+  if (!columns.some(column => column.name === 'can_assign_within')) db.exec('ALTER TABLE departments ADD COLUMN can_assign_within INTEGER NOT NULL DEFAULT 0')
   if (!columns.some(column => column.name === 'accepts_tasks_from_anyone')) db.exec('ALTER TABLE departments ADD COLUMN accepts_tasks_from_anyone INTEGER NOT NULL DEFAULT 0 CHECK(accepts_tasks_from_anyone IN (0, 1))')
 }).immediate()
 

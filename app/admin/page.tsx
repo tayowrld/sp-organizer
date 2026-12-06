@@ -16,7 +16,7 @@ export default async function AdminPage() {
   if (!user) redirect('/login')
   if (!(user.is_admin || user.is_superadmin)) redirect('/')
   const people = db.prepare(`SELECT id, name, email, manager_id, is_admin, is_superadmin, is_active, department_id FROM users ${user.is_superadmin ? '' : 'WHERE manager_id = ?'} ORDER BY is_active DESC, name`).all(...(user.is_superadmin ? [] : [user.id])) as Person[]
-  const departments = db.prepare('SELECT id, name, can_publish_notices, can_delegate_freely, accepts_tasks_from_anyone FROM departments ORDER BY name').all() as (Department & { can_publish_notices: number; can_delegate_freely: number })[]
+  const departments = db.prepare('SELECT id, name, can_publish_notices, can_delegate_freely, can_assign_within, accepts_tasks_from_anyone FROM departments ORDER BY name').all() as (Department & { can_publish_notices: number; can_delegate_freely: number })[]
   const managers = user.is_superadmin ? people.filter(person => person.is_active).map(({ id, name }) => ({ id, name })) : []
   const groups = user.is_superadmin ? [...departments.map(department => ({ name: department.name, people: people.filter(person => getDepartment(person)?.id === department.id) })), { name: 'Без отдела', people: people.filter(person => !getDepartment(person)) }] : [{ name: 'Моя команда', people }]
   return <div className='section-page'>

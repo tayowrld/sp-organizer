@@ -80,7 +80,7 @@ export async function saveDepartmentSetting(_state: { error: string; success: st
   const actor = await getUser()
   if (!actor?.is_superadmin) return { error: 'Недостаточно прав для изменения настроек отдела.', success: '' }
   const kind = data.get('kind')
-  if (kind !== 'departmentPublishing' && kind !== 'departmentDelegation' && kind !== 'departmentTaskIntake') return { error: 'Неизвестная настройка отдела.', success: '' }
+  if (kind !== 'departmentPublishing' && kind !== 'departmentDelegation' && kind !== 'departmentTaskIntake' && kind !== 'departmentAssignment') return { error: 'Неизвестная настройка отдела.', success: '' }
   const enabled = data.get('enabled') === '1'
   try {
     applyOperation(actor, { id: randomUUID(), kind, department: data.get('department'), enabled })
