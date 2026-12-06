@@ -329,7 +329,7 @@ export function applyOperation(user: Person, input: Operation, media: TaskMedia[
         if (!editable || !task.deletion_requested || !comment) fail('Автор должен указать причину отказа', 403)
         db.prepare('UPDATE tasks SET deletion_requested = 0 WHERE id = ?').run(task.id)
       } else if (input.kind === 'accept') {
-        if (!canAcceptTask(task, user.id, getDepartment(user)?.id)) fail(task.claimed ? 'Задача назначена другому сотруднику' : 'Задачу может принять сотрудник назначенного отдела', 403)
+        if (!canAcceptTask(task, user, getDepartment(user)?.id)) fail(task.claimed ? 'Задача назначена другому сотруднику' : 'Задачу может принять сотрудник назначенного отдела', 403)
         db.prepare('UPDATE tasks SET assigned_to = ?, claimed = 1 WHERE id = ?').run(user.id, task.id)
         state = 'в работе'
       } else if (input.kind === 'reschedule') {

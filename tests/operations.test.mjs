@@ -110,29 +110,39 @@ test('задачу отдела может занять только один с
 test('принятие чек-листа в интерфейсе, очереди и на сервере учитывает членство и исполнителя', t => {
   const { canAcceptTask } = require(join(directory, 'compiled/work/task-state.js'))
   const { projectTasks } = require(join(directory, 'compiled/work/projection.js'))
+  db.exec('SAVEPOINT checklist_accept')
+  t.after(() => db.exec('ROLLBACK TO checklist_accept; RELEASE checklist_accept'))
   db.prepare('UPDATE users SET is_superadmin = 1 WHERE id = ?').run(stranger.id)
-  t.after(() => db.prepare('UPDATE users SET is_superadmin = 0 WHERE id = ?').run(stranger.id))
   op(manager, 'template', { title: 'Закрытие смены', time: '23:00', items: ['Свет выключен'], department })
   const template = snapshot(manager).templates.find(item => item.title === 'Закрытие смены')
   runRecurring(Date.parse('2027-01-08T22:22+03:00'))
-  t.after(() => op(manager, 'deleteTemplate', { template: template.id, version: template.version }))
   const root = getPerson(stranger.id)
   const item = snapshot(root).tasks.find(row => row.template_id === template.id)
   const accept = actor => ({ id: randomUUID(), kind: 'accept', userId: actor.id, task: item.id, version: 0 })
   const viewerDepartment = actor => snapshot(actor).people.find(person => person.id === actor.id).department
   assert.ok(snapshot(root).departments.some(row => row.id === department))
-  assert.equal(canAcceptTask(item, root.id, viewerDepartment(root)), false)
-  assert.deepEqual(projectTasks([item], [accept(root)], root.id, viewerDepartment(root)), [item])
-  assert.throws(() => applyOperation(root, accept(root)), error => error.status === 403)
+  assert.equal(viewerDepartment(root), null)
+  assert.equal(canAcceptTask(item, root, null), true)
+  const adminAccept = accept(root)
+  assert.equal(projectTasks([item], [adminAccept], root, null)[0].assigned_to, root.id)
+  db.prepare('UPDATE users SET is_superadmin = 0 WHERE id = ?').run(root.id)
+  assert.throws(() => applyOperation(root, adminAccept), error => error.status === 403)
+  db.prepare('UPDATE users SET is_superadmin = 1 WHERE id = ?').run(root.id)
   const queued = accept(employee)
-  assert.equal(canAcceptTask(item, employee.id, viewerDepartment(employee)), true)
-  assert.equal(projectTasks([item], [queued], employee.id, department)[0].assigned_to, employee.id)
-  assert.deepEqual(projectTasks([item], [queued], employee.id, department, queued.id), [item])
-  applyOperation(employee, queued)
-  assert.equal(task(item.id).assigned_to, employee.id)
+  assert.equal(canAcceptTask(item, employee, viewerDepartment(employee)), true)
+  assert.equal(projectTasks([item], [queued], employee, department)[0].assigned_to, employee.id)
+  assert.deepEqual(projectTasks([item], [queued], employee, department, queued.id), [item])
+  applyOperation(root, adminAccept)
+  assert.equal(task(item.id).assigned_to, root.id)
+  assert.equal(task(item.id).department_id, department)
+  change(root, 'checkItem', item.id, { index: 0, checked: true })
+  assert.throws(() => applyOperation(employee, queued), error => error.status === 409)
   const assigned = create({ department, employee: colleague.id })
-  assert.equal(canAcceptTask(assigned, employee.id, department), false)
-  assert.equal(canAcceptTask(assigned, colleague.id, department), true)
+  assert.equal(canAcceptTask(assigned, employee, department), false)
+  assert.equal(canAcceptTask(assigned, colleague, department), true)
+  change(root, 'accept', assigned.id)
+  assert.equal(task(assigned.id).assigned_to, root.id)
+  assert.equal(canAcceptTask({ ...assigned, initiative: 1 }, root, null), false)
 })
 
 test('задача отдела сохраняет выбранного ответственного и первоначальную фотографию', () => {
@@ -273,7 +283,7 @@ test('свободная делегация сразу меняет исполн
     const current = snapshot(employee).tasks.find(row => row.id === item.id)
     const queued = { userId: employee.id, id: randomUUID(), kind: 'delegate', task: item.id, version: current.version, employee: colleague.id, comment: 'Осталось проверить зал' }
     const projectTasks = require(join(directory, 'compiled/work/projection.js')).projectTasks
-    const [projected] = projectTasks([current], [queued], employee.id)
+    const [projected] = projectTasks([current], [queued], employee)
     applyOperation(employee, queued)
     applyOperation(employee, queued)
     const received = snapshot(colleague)
@@ -348,7 +358,7 @@ test('повторяющийся чек-лист создаёт одну зад�
   change(colleague, 'checkItem', first.id, { index: 0, checked: true })
   const projectTasks = require(join(directory, 'compiled/work/projection.js')).projectTasks
   const queued = { userId: colleague.id, task: first.id, version: current().version, kind: 'checkItem', index: 1, checked: true }
-  const projected = projectTasks([current()], [queued], colleague.id)[0]
+  const projected = projectTasks([current()], [queued], colleague)[0]
   assert.deepEqual(projected.checklist.map(item => item.checked), [true, true])
   assert.deepEqual(current().checklist.map(item => item.checked), [true, false])
   change(colleague, 'checkItem', first.id, { index: 1, checked: true })
@@ -631,13 +641,13 @@ test('любой главный администратор назначает д
 test('цепочка создания, изменения и удаления без сети синхронизируется по UUID один раз', () => {
   const creation = { id: randomUUID(), kind: 'initiative', userId: employee.id, title: 'Офлайн', description: 'План', deadline: '2027-01-01T12:00', priority: 'средний' }
   const projectTasks = require(join(directory, 'compiled/work/projection.js')).projectTasks
-  const local = projectTasks([], [creation], employee.id)[0]
+  const local = projectTasks([], [creation], employee)[0]
   assert.ok(local.id < 0)
   const edit = { id: randomUUID(), kind: 'edit', userId: employee.id, taskOperation: creation.id, version: 0, title: 'Изменено без сети', description: 'План 2', deadline: '2027-01-02T12:00', priority: 'высокий' }
   const remove = { id: randomUUID(), kind: 'delete', userId: employee.id, taskOperation: creation.id, version: 1 }
-  assert.equal(projectTasks([], [creation, edit], employee.id)[0].title, edit.title)
-  assert.equal(projectTasks([], [creation, edit], employee.id)[0].version, 1)
-  assert.equal(projectTasks([], [creation, edit, remove], employee.id).length, 0)
+  assert.equal(projectTasks([], [creation, edit], employee)[0].title, edit.title)
+  assert.equal(projectTasks([], [creation, edit], employee)[0].version, 1)
+  assert.equal(projectTasks([], [creation, edit, remove], employee).length, 0)
   for (const operation of [creation, edit, remove]) { applyOperation(employee, operation); applyOperation(employee, operation) }
   const saved = db.prepare('SELECT * FROM tasks WHERE client_id = ?').get(creation.id)
   assert.equal(saved.title, edit.title)
@@ -683,7 +693,7 @@ test('часовой пояс организации применяется к �
   assert.equal(queued.deadline, old.deadline)
   const { localDateTime } = require(join(directory, 'compiled/dates/index.js'))
   const { projectTasks } = require(join(directory, 'compiled/work/projection.js'))
-  const offline = projectTasks([], [{ id: randomUUID(), userId: manager.id, kind: 'create', deadline: '2027-01-03T08:00', timeZoneOffset: 330 }], manager.id)[0]
+  const offline = projectTasks([], [{ id: randomUUID(), userId: manager.id, kind: 'create', deadline: '2027-01-03T08:00', timeZoneOffset: 330 }], manager)[0]
   assert.equal(offline.deadline, item.deadline)
   assert.equal(localDateTime(Date.parse('2027-01-01T18:29Z'), 330).slice(0, 10), '2027-01-01')
   assert.equal(localDateTime(Date.parse('2027-01-01T18:30Z'), 330).slice(0, 10), '2027-01-02')

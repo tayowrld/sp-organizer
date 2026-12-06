@@ -1,9 +1,10 @@
 import { defaultTimeZoneOffset, parseDeadline } from '../dates'
-import { canAcceptTask } from './task-state'
+import { canAcceptTask, type TaskActor } from './task-state'
 import type { Task } from '../operations'
 import type { Pending } from './storage'
 
-export function projectTasks(tasks: Task[], pending: Pending[], userId: number, departmentId?: number | null, rejectedId?: string) {
+export function projectTasks(tasks: Task[], pending: Pending[], user: TaskActor, departmentId?: number | null, rejectedId?: string) {
+  const userId = user.id
   const projected = tasks.map(task => ({ ...task }))
   for (const operation of pending.filter(item => item.userId === userId)) {
     if (rejectedId && operation.id === rejectedId) break
@@ -33,7 +34,7 @@ export function projectTasks(tasks: Task[], pending: Pending[], userId: number, 
       task.checklist = task.checklist.map((item, position) => position === index ? { ...item, checked } : item)
     }
     if (operation.kind === 'accept') {
-      if (!canAcceptTask(task, userId, departmentId)) continue
+      if (!canAcceptTask(task, user, departmentId)) continue
       task.workflow = 'в работе'
       task.claimed = 1
       task.assigned_to = userId
