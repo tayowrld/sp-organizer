@@ -12,7 +12,7 @@ export default function OrganizationForm({ settings }: { settings: QuietHours })
       {timeZoneOffsets.map(offset => <option key={offset} value={offset}>{offset === defaultTimeZoneOffset ? 'Москва (UTC+3)' : timeZoneLabel(offset)}</option>)}
     </select></label>
     <label className='checkbox-field'><input type='checkbox' name='enabled' defaultChecked={Boolean(settings.quiet_enabled)} /> Тихие часы</label>
-    <p className='work-meta'>Push-уведомления откладываются до окончания тихих часов. Время указано в часовом поясе организации.</p>
+    <p className='work-meta'>В конце тихих часов начинается новый рабочий день для чек-листов и возобновляется отправка push-уведомлений. Если тихие часы выключены, чек-листы обновляются в полночь. Время указано в часовом поясе организации.</p>
     <div className='quiet-hours-times'>
       <label>Начало<input type='time' name='start' defaultValue={settings.quiet_start} required /></label>
       <label>Окончание<input type='time' name='end' defaultValue={settings.quiet_end} required /></label>

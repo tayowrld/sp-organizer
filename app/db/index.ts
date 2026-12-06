@@ -92,8 +92,8 @@ db.exec(`
   );
 `)
 
-const taskColumns = new Set((db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[]).map(column => column.name))
 db.transaction(() => {
+  const taskColumns = new Set((db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[]).map(column => column.name))
   for (const [name, definition] of Object.entries({
     department_id: 'INTEGER REFERENCES departments(id)',
     claimed: 'INTEGER NOT NULL DEFAULT 1',
@@ -105,6 +105,7 @@ db.transaction(() => {
     shift_id: 'INTEGER',
     template_id: 'INTEGER',
     occurrence: 'TEXT',
+    archived: 'INTEGER NOT NULL DEFAULT 0',
     checklist_items: 'TEXT',
     initiative: 'INTEGER NOT NULL DEFAULT 0',
     client_id: 'TEXT',
@@ -115,7 +116,7 @@ db.transaction(() => {
     if (!taskColumns.has(name)) db.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${definition}`)
   }
   if (!taskColumns.has('workflow')) db.exec("UPDATE tasks SET workflow = CASE WHEN status = 'просрочена' THEN 'новая' ELSE status END, status = CASE WHEN status = 'просрочена' THEN 'новая' ELSE status END")
-})()
+}).immediate()
 
 db.exec(`
   CREATE UNIQUE INDEX IF NOT EXISTS task_occurrence ON tasks(template_id, occurrence);

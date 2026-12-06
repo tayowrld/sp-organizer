@@ -297,7 +297,7 @@ export default function Workspace() {
           setFilter('all')
         }
         if (params.has('task')) setSelectedTask(Number(params.get('task')))
-        if (cached) { state.current = cached; setData(cached) }
+        if (cached) { state.current = cached; setNow(Date.now()); setData(cached) }
         setQueueError(await readLocal<{ id: string; message: string }>('queueError') ?? null)
         setPending(await readLocal<Pending[]>('queue') || [])
         await sync()
@@ -328,14 +328,21 @@ export default function Workspace() {
     }
   }, [sync])
 
+  const data = serverData ? {
+    ...serverData,
+    tasks: projectTasks(serverData.tasks, pending, serverData.user.id).filter(task => !task.template_id || !serverData.checklistResetAt || now < serverData.checklistResetAt),
+  } : null
+  const selected = selectedTask === null ? null : data?.tasks.find(task => task.id === selectedTask || task.client_id === selectedTask)
+  const dialogOpen = Boolean(selected || createOpen)
+
   useEffect(() => {
-    if (selectedTask === null && !createOpen) return
+    if (!dialogOpen) return
     const overflow = document.body.style.overflow
     const close = (event: KeyboardEvent) => { if (event.key === 'Escape') { setSelectedTask(null); setCreateOpen(false) } }
     document.body.style.overflow = 'hidden'
     window.addEventListener('keydown', close)
     return () => { document.body.style.overflow = overflow; window.removeEventListener('keydown', close) }
-  }, [createOpen, selectedTask])
+  }, [dialogOpen])
 
   async function submit(kind: string, form: FormData, extra: Record<string, unknown> = {}, onQueued?: () => void) {
     const userId = state.current?.user.id
@@ -396,7 +403,6 @@ export default function Workspace() {
     setToast({ message: 'Действие удалено из очереди. Можно повторить его с актуальными данными.' })
   }
 
-  const data = serverData ? { ...serverData, tasks: projectTasks(serverData.tasks, pending, serverData.user.id) } : null
 
   async function enablePush() {
     try {
@@ -427,7 +433,6 @@ export default function Workspace() {
   const filteredEmployee = assignableEmployee(data.people, employeeFilter)
   const shownTasks = data.tasks.filter(task => (!filteredEmployee || !task.initiative && task.claimed && task.assigned_to === filteredEmployee.id) && (!department || task.department_id === Number(department) || data.people.find(person => person.id === task.assigned_to)?.department === Number(department)) && (filter === 'all' || filter === 'mine' && task.claimed && task.assigned_to === data.user.id || filter === 'overdue' && overdue(task) || filter === 'review' && task.workflow === 'на проверке' || filter === 'active' && (task.workflow !== 'выполнена' || pending.some(item => item.task === task.id))))
   const unread = data.notifications.filter(item => !item.read_at).length
-  const selected = selectedTask === null ? null : data.tasks.find(task => task.id === selectedTask || task.client_id === selectedTask)
   const openTask = (id: number) => setSelectedTask(data.tasks.find(task => task.id === id)?.client_id ?? id)
 
   function reminderField(value: number | null = null) {

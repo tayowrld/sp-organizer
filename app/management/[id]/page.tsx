@@ -43,7 +43,7 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
   if (!employee) redirect('/management')
 
   const offset = getQuietHours().timezone_offset
-  const tasks = db.prepare('SELECT id, title, description, deadline, status, priority FROM tasks WHERE deleted = 0 AND initiative = 0 AND assigned_to = ? ORDER BY id DESC').all(employeeId) as Task[]
+  const tasks = db.prepare('SELECT id, title, description, deadline, status, priority FROM tasks WHERE deleted = 0 AND archived = 0 AND initiative = 0 AND assigned_to = ? ORDER BY id DESC').all(employeeId) as Task[]
   tasks.forEach((task, index) => { tasks[index] = displayStatus(task) })
 
   function StatusBadge({ status }: { status: Task['status'] }) {

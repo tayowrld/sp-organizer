@@ -3,11 +3,12 @@ import db from '../db'
 import { eraseTaskMedia } from '../db/media-retention'
 import { mediaKinds, responseMediaKinds, webp, type TaskMedia } from './media'
 import { canAssignTask, canCreateTaskFor, getDepartment, getPerson, type Person } from '../people'
-import { localDateTime, parseDeadline, timeZoneOffsets } from '../dates'
-import { getQuietHours, isClockTime } from './quiet-hours'
+import { parseDeadline, timeZoneOffsets } from '../dates'
+import { checklistDay, getQuietHours, isClockTime } from './quiet-hours'
 
 type ChecklistItem = { text: string; checked: boolean }
 export type Task = {
+  template_id?: number | null
   checklist?: ChecklistItem[]
   reminder_hours: number | null
   client_id: string | null
@@ -261,7 +262,7 @@ export function applyOperation(user: Person, input: Operation, media: TaskMedia[
     } else if (input.kind === 'closeShift') {
       const shift = db.prepare('SELECT * FROM shifts WHERE id = ?').get(number(input.shift)) as { id: number; owner_id: number; created_by: number } | undefined
       if (!shift || !(user.is_superadmin || shift.owner_id === user.id || shift.created_by === user.id)) fail('Смена недоступна', 403)
-      if (db.prepare("SELECT id FROM tasks WHERE deleted = 0 AND shift_id = ? AND status != 'выполнена' AND NOT EXISTS (SELECT 1 FROM handovers h WHERE h.task_id = tasks.id AND h.accepted_at IS NOT NULL AND h.to_id = tasks.assigned_to)").get(shift.id)) fail('Сначала завершите задачи или дождитесь принятия передачи')
+      if (db.prepare("SELECT id FROM tasks WHERE deleted = 0 AND archived = 0 AND shift_id = ? AND status != 'выполнена' AND NOT EXISTS (SELECT 1 FROM handovers h WHERE h.task_id = tasks.id AND h.accepted_at IS NOT NULL AND h.to_id = tasks.assigned_to)").get(shift.id)) fail('Сначала завершите задачи или дождитесь принятия передачи')
       for (const id of new Set([shift.owner_id, shift.created_by])) notify(id, `${user.name}: смена №${shift.id} закрыта`)
       db.prepare('UPDATE shifts SET closed_at = ? WHERE id = ? AND closed_at IS NULL').run(Date.now(), shift.id)
     } else if (input.kind === 'template') {
@@ -402,8 +403,11 @@ export function applyOperation(user: Person, input: Operation, media: TaskMedia[
 
 export function runRecurring(now = Date.now()) {
   db.transaction(() => {
-    const offset = getQuietHours().timezone_offset
-    const date = localDateTime(now, offset).slice(0, 10)
+    const settings = getQuietHours()
+    const offset = settings.timezone_offset
+    const { date, start } = checklistDay(settings, now)
+    db.prepare(`UPDATE tasks SET archived = (substr(occurrence, 1, 10) != @date)
+      WHERE template_id IS NOT NULL AND archived != (substr(occurrence, 1, 10) != @date)`).run({ date })
     const templates = db.prepare('SELECT * FROM templates WHERE active = 1 AND deleted = 0').all() as StoredTemplate[]
     const day = (new Date(date).getUTCDay() + 6) % 7
     for (const template of templates) {
@@ -417,14 +421,15 @@ export function runRecurring(now = Date.now()) {
       const items = templateItems(template)
       if (!items.length || db.prepare('SELECT id FROM tasks WHERE template_id = ? AND (occurrence = ? OR occurrence GLOB ?)').get(template.id, date, `${date}:*`)) continue
       const checklist = JSON.stringify(items.map(text => ({ text, checked: false })))
-      const result = db.prepare(`INSERT OR IGNORE INTO tasks (title, description, deadline, status, priority, assigned_to, created_by, department_id, claimed, template_id, occurrence, require_review, checklist_items) VALUES (?, ?, ?, 'новая', 'средний', ?, ?, ?, ?, ?, ?, ?, ?)`).run(template.title, 'Чек-лист по расписанию', parseDeadline(`${date}T${template.time}`, offset), claimed ? template.assigned_to : members[0].id, actor.id, template.department_id, claimed, template.id, date, template.require_review, checklist)
+      const deadline = parseDeadline(`${date}T${template.time}`, offset)!
+      const result = db.prepare(`INSERT OR IGNORE INTO tasks (title, description, deadline, status, priority, assigned_to, created_by, department_id, claimed, template_id, occurrence, require_review, checklist_items) VALUES (?, ?, ?, 'новая', 'средний', ?, ?, ?, ?, ?, ?, ?, ?)`).run(template.title, 'Чек-лист по расписанию', deadline < start ? deadline + 86400000 : deadline, claimed ? template.assigned_to : members[0].id, actor.id, template.department_id, claimed, template.id, date, template.require_review, checklist)
       if (result.changes) {
         audit(Number(result.lastInsertRowid), actor.id, 'Создана по расписанию чек-листа', template.title)
         const recipients = claimed ? [template.assigned_to] : members.map(person => person.id)
         for (const id of recipients) notify(id, `Чек-лист «${template.title}»`)
       }
     }
-    const active = db.prepare("SELECT * FROM tasks WHERE deleted = 0 AND status != 'выполнена' AND typeof(deadline) = 'integer'").all() as Task[]
+    const active = db.prepare("SELECT * FROM tasks WHERE deleted = 0 AND archived = 0 AND status != 'выполнена' AND typeof(deadline) = 'integer'").all() as Task[]
     for (const task of active) {
       const recipients = task.initiative ? [task.created_by] : [task.created_by, ...(task.department_id && !task.claimed ? departmentMembers(task.department_id).map(person => person.id) : [task.assigned_to])]
       for (const id of new Set(recipients)) {
@@ -436,10 +441,10 @@ export function runRecurring(now = Date.now()) {
         notify(id, `${deadline < now ? 'Просрочена задача' : 'Напоминание о сроке'}: ${task.title}`, `reminder:${task.id}:${deadline}:${id}:${task.reminder_hours ?? 'previous-day'}:${slot}`)
       }
     }
-  })()
+  }).immediate()
 }
 
-export function snapshot(user: Person) {
+export function snapshot(user: Person, now = Date.now()) {
   const manager = isManager(user)
   const canPublish = canPublishNotice(user)
   const departmentId = getDepartment(user)?.id
@@ -447,7 +452,7 @@ export function snapshot(user: Person) {
   const visibleNoticeIds = new Set(notices.map(notice => notice.id))
   const noticeIds = new Set(notices.filter(notice => notice.can_see_acknowledgements).map(notice => notice.id))
   const incoming = db.prepare('SELECT task_id FROM handovers WHERE to_id = ? AND accepted_at IS NULL').all(user.id) as { task_id: number }[]
-  const tasks = (db.prepare('SELECT * FROM tasks ORDER BY id DESC').all() as StoredTask[]).filter(task => canSeeTask(user, task) || incoming.some(row => row.task_id === task.id)).map(row => {
+  const tasks = (db.prepare('SELECT * FROM tasks WHERE archived = 0 ORDER BY id DESC').all() as StoredTask[]).filter(task => canSeeTask(user, task) || incoming.some(row => row.task_id === task.id)).map(row => {
     const { checklist_items, ...task } = row
     return { ...task, checklist: checklist_items ? taskChecklist(row) : undefined }
   })
@@ -461,8 +466,10 @@ export function snapshot(user: Person) {
     if (!taskAssignable && id !== user.id && !teammate && !taskPeople.has(id)) return []
     return [{ id, name: person.name, is_superadmin: person.is_superadmin, handoverEligible: canOfferHandover(user, person, departmentId, department?.id), assignable: canAssignTask(user, id), taskAssignable, department: department?.id ?? null }]
   })
+  const settings = getQuietHours()
   return {
-    timeZoneOffset: getQuietHours().timezone_offset,
+    checklistResetAt: checklistDay(settings, now).next,
+    timeZoneOffset: settings.timezone_offset,
     user: { ...user, manager, can_publish_notices: canPublish, can_delegate_freely: canDelegateFreely(departmentId) },
     noticeDepartments: canPublish ? db.prepare('SELECT id, name FROM departments ORDER BY name').all() as { id: number; name: string }[] : [],
     tasks,

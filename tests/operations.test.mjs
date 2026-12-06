@@ -295,7 +295,7 @@ test('свободная делегация перепроверяет прав�
   }
 })
 
-test('повторяющийся чек-лист создаёт одну задачу со всеми пунктами на московский день', () => {
+test('повторяющийся чек-лист создаёт одну задачу со всеми пунктами на рабочий день', () => {
   const items = ['Убрать зал', 'Проверить кухню']
   op(manager, 'template', { title: 'Открытие', items, time: '10:00', department, employee: colleague.id, require_review: true })
   const template = snapshot(manager).templates[0]
@@ -324,12 +324,58 @@ test('повторяющийся чек-лист создаёт одну зад�
   change(colleague, 'checkItem', first.id, { index: 1, checked: true })
   change(colleague, 'complete', first.id)
   assert.equal(task(first.id).workflow, 'на проверке')
-  runRecurring(Date.parse('2026-11-08T21:01:00Z'))
+  runRecurring(Date.parse('2026-11-09T07:59:59Z'))
+  assert.equal(rows().length, 1)
+  assert.equal(current().workflow, 'на проверке')
+  runRecurring(Date.parse('2026-11-09T08:00:00Z'))
+  assert.equal(current(), undefined)
   assert.equal(rows().length, 2)
   assert.deepEqual(snapshot(colleague).tasks.find(item => item.id === rows()[1].id).checklist, items.map(text => ({ text, checked: false })))
   op(manager, 'toggleTemplate', { template: template.id })
   runRecurring(Date.parse('2026-11-10T00:00:00Z'))
   assert.equal(rows().length, 2)
+})
+
+test('ночная смена сохраняет отметки после полуночи и уходит из списков в выходной', t => {
+  const update = db.prepare('UPDATE organization_settings SET quiet_enabled = ?, quiet_start = ?, quiet_end = ? WHERE id = 1')
+  const original = getQuietHours()
+  t.after(() => update.run(original.quiet_enabled, original.quiet_start, original.quiet_end))
+  update.run(1, '02:00', '09:00')
+  const at = time => Date.parse(`2027-01-${time}+03:00`)
+  const ordinary = create({ items: ['Один раз'] })
+  op(manager, 'template', { title: 'Закрытие ночной смены', time: '02:00', items: ['Зал', 'Кухня'], weekdays: 16, department })
+  const template = snapshot(manager).templates.find(item => item.title === 'Закрытие ночной смены')
+  const visible = () => snapshot(employee).tasks.filter(item => item.template_id === template.id)
+  runRecurring(at('08T23:55'))
+  const [friday] = visible()
+  change(employee, 'accept', friday.id)
+  change(employee, 'checkItem', friday.id, { index: 0, checked: true })
+  runRecurring(at('09T01:59'))
+  assert.equal(visible()[0].id, friday.id)
+  assert.equal(visible()[0].checklist[0].checked, true)
+  assert.equal(friday.deadline, at('09T02:00'))
+  const reminders = () => db.prepare('SELECT count(*) AS n FROM notifications WHERE dedupe LIKE ?').get(`reminder:${friday.id}:%`).n
+  const previous = reminders()
+  runRecurring(at('09T09:00'))
+  assert.deepEqual(visible(), [])
+  assert.equal(reminders(), previous)
+  assert.ok(snapshot(employee).tasks.some(item => item.id === ordinary.id))
+  runRecurring(at('15T09:00'))
+  runRecurring(at('15T09:01'))
+  assert.deepEqual(visible().map(item => [item.workflow, item.claimed, item.checklist.map(point => point.checked)]), [['новая', 0, [false, false]]])
+  assert.equal(db.prepare('SELECT count(*) AS n FROM tasks WHERE template_id = ?').get(template.id).n, 2)
+  op(manager, 'toggleTemplate', { template: template.id })
+})
+
+test('граница рабочего дня учитывает тихие часы через полночь и их отключение', () => {
+  const { checklistDay } = require(join(directory, 'compiled/operations/quiet-hours.js'))
+  const settings = { quiet_enabled: 1, quiet_start: '23:30', quiet_end: '07:15', timezone_offset: 330 }
+  const start = Date.parse('2027-01-02T07:15+05:30')
+  assert.equal(checklistDay(settings, start - 1).date, '2027-01-01')
+  assert.deepEqual(checklistDay(settings, start), { date: '2027-01-02', start, next: start + 86400000 })
+  const midnight = Date.parse('2027-01-02T00:00+05:30')
+  assert.equal(checklistDay({ ...settings, quiet_enabled: 0 }, midnight - 1).date, '2027-01-01')
+  assert.equal(checklistDay({ ...settings, quiet_enabled: 0 }, midnight).start, midnight)
 })
 
 test('старый шаблон сохраняет уже созданные задачи и объединяет пункты со следующего дня', () => {
@@ -617,7 +663,7 @@ test('часовой пояс организации применяется к �
   const at = Date.parse
   runRecurring(at('2027-01-01T18:30Z'))
   const generated = db.prepare("SELECT occurrence, deadline FROM tasks WHERE title = 'Чек-лист пояса'").get()
-  assert.deepEqual(generated, { occurrence: '2027-01-02', deadline: at('2027-01-02T02:30Z') })
+  assert.deepEqual(generated, { occurrence: '2027-01-01', deadline: at('2027-01-02T02:30Z') })
   const reminders = () => db.prepare('SELECT id FROM notifications WHERE dedupe LIKE ?').all(`reminder:${item.id}:%`)
   runRecurring(at('2027-01-02T06:29Z'))
   assert.equal(reminders().length, 0)

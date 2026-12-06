@@ -9,8 +9,9 @@ export const dynamic = 'force-dynamic'
 export async function GET() {
   const user = await getUser()
   if (!user) return Response.json({ error: 'Войдите в аккаунт' }, { status: 401 })
-  runRecurring()
-  return Response.json(snapshot(user), { headers: { 'Cache-Control': 'private, no-store' } })
+  const now = Date.now()
+  runRecurring(now)
+  return Response.json(snapshot(user, now), { headers: { 'Cache-Control': 'private, no-store' } })
 }
 
 export async function POST(request: Request) {
