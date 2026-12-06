@@ -46,17 +46,17 @@ export function RecipientFields({ people, departments, employee = null, task = f
   </div>
 }
 
-export function ChecklistFields({ initial = [''] }: { initial?: string[] }) {
+export function ChecklistFields({ optional = false, initial = optional ? [] : [''] }: { optional?: boolean; initial?: string[] }) {
   const [rows, setRows] = useState(() => initial.map((_, index) => index))
   const nextId = useRef(initial.length)
   const focusRow = useRef<number | null>(null)
   return <div className='checklist-fields create-full'>
-    <strong>Пункты чек-листа</strong>
+    {rows.length > 0 && <strong>Пункты чек-листа</strong>}
     {rows.map((id, index) => <div className='checklist-field' key={id}>
       <input name='checklist_item' defaultValue={initial[id] ?? ''} aria-label={`Пункт ${index + 1}`} placeholder={`Пункт ${index + 1}`} maxLength={4000} pattern={String.raw`.*\S.*`} title='Введите текст пункта' required ref={input => {
         if (input && focusRow.current === id) { input.focus(); focusRow.current = null }
       }} />
-      <button type='button' className='icon-button' aria-label={`Удалить пункт ${index + 1}`} disabled={rows.length === 1} onClick={() => setRows(rows.filter(row => row !== id))}><X size={17} /></button>
+      <button type='button' className='icon-button' aria-label={`Удалить пункт ${index + 1}`} disabled={!optional && rows.length === 1} onClick={() => setRows(rows.filter(row => row !== id))}><X size={17} /></button>
     </div>)}
     <button type='button' className='secondary' disabled={rows.length >= 30} onClick={() => {
       const id = nextId.current++

@@ -328,7 +328,7 @@ export default function Workspace() {
         delete fields.audience
         delete fields.notice_department
       }
-      if (kind === 'template' || kind === 'editTemplate') {
+      if (isTaskCreation(kind) || kind === 'template' || kind === 'editTemplate') {
         fields.items = form.getAll('checklist_item').map(item => String(item).trim())
         delete fields.checklist_item
       }
@@ -336,7 +336,7 @@ export default function Workspace() {
       delete fields.photo
       delete fields.action
       if (file instanceof File && file.size) fields.photo = await readPhoto(file)
-      const localTask = serverData?.tasks.find(task => task.id === extra.task && task.id < 0)
+      const localTask = data?.tasks.find(task => task.id === extra.task && task.id < 0)
       if (state.current?.user.id !== userId) return
       const timeZoneOffset = fields.deadline !== undefined || kind === 'shift' ? serverData?.timeZoneOffset ?? defaultTimeZoneOffset : undefined
       const operation = { timeZoneOffset, ...fields, ...extra, ...(localTask ? { taskOperation: localTask.client_id } : {}), id: crypto.randomUUID(), kind, userId } as Pending
@@ -453,7 +453,7 @@ export default function Workspace() {
     return <article className='work-task-detail' key={task.client_id ?? task.id}>
       <div className='work-heading'><div className='work-task-title'><span className='work-task-mark'><CheckCircle2 size={19} /></span><h2 id={inline ? undefined : 'task-dialog-title'}>{task.title}</h2></div><span className={overdue(task) ? 'work-status urgent' : 'work-status'}>{task.workflow}{overdue(task) ? ' · Просрочена' : ''}</span></div>
       <p className='work-meta'>{task.initiative ? 'Личная инициатива' : `Поручение · ${names(task.created_by)}`}</p>
-      {!task.checklist?.length && <p className='work-description'>{task.description}</p>}
+      <p className='work-description'>{task.description}</p>
       {task.checklist && task.checklist.length > 0 && <fieldset className='task-checklist' disabled={busy || !owner || !['в работе', 'проблема'].includes(task.workflow)}>
         <legend>Пункты чек-листа</legend>
         <ChecklistProgress items={task.checklist} />
@@ -583,6 +583,7 @@ export default function Workspace() {
           {reminderField()}
           <PriorityField />
           {activeCreateKind === 'create' && <label>Смена<select name='shift'><option value=''>Без смены</option>{data.shifts.filter(shift => !shift.closed_at && (data.user.is_superadmin || shift.created_by === data.user.id || shift.owner_id === data.user.id)).map(shift => <option key={shift.id} value={shift.id}>{shift.title} · {date(shift.starts_at)}</option>)}</select></label>}
+          <ChecklistFields optional />
           <PhotoField />{activeCreateKind === 'create' && requirements}<button type='submit'>{activeCreateKind === 'initiative' ? 'Создать инициативу' : 'Назначить задачу'}</button>
         </fieldset></form>
       </section>

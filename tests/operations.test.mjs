@@ -638,3 +638,13 @@ test('свободная постановка ограничена коллег�
     assert.throws(() => op(employee, 'create', { ...fields, employee: stranger.id }), /Нет права/)
   } finally { db.prepare('UPDATE departments SET can_assign_within = 0 WHERE id = ?').run(department) }
 })
+
+test('разовая задача с пунктами завершается после всех отметок', () => {
+  const item = create({ items: ['Бухгалтерия', 'Кухня', 'Бар'] })
+  assert.equal(item.template_id, null)
+  change(employee, 'accept', item.id)
+  assert.throws(() => change(employee, 'complete', item.id), /все пункты/)
+  for (const index of [0, 1, 2]) change(employee, 'checkItem', item.id, { index, checked: true })
+  change(employee, 'complete', item.id)
+  assert.equal(task(item.id).workflow, 'выполнена')
+})

@@ -42,12 +42,17 @@ export class WorkError extends Error {
 function fail(message: string, status = 400): never { throw new WorkError(message, status) }
 const text = (value: unknown, max = 4000) => typeof value === 'string' ? value.trim().slice(0, max) : ''
 const number = (value: unknown) => Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : 0
-function templateFields(input: Operation) {
-  const title = text(input.title, 200), time = text(input.time)
-  const raw = Array.isArray(input.items) ? input.items : typeof input.items === 'string' ? input.items.split('\n').filter(item => item.trim()) : []
+function checklistItems(value: unknown) {
+  const raw = Array.isArray(value) ? value : typeof value === 'string' ? value.split('\n').filter(item => item.trim()) : []
   if (raw.length > 30) fail('Максимум 30 пунктов')
   const items = raw.map(item => typeof item === 'string' ? item.trim() : '')
-  if (!title || !items.length || items.some(item => !item || item.length > 4000) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) fail('Укажите название, пункты чек-листа и время')
+  if (items.some(item => !item || item.length > 4000)) fail('Укажите текст каждого пункта длиной до 4000 символов')
+  return items
+}
+function templateFields(input: Operation) {
+  const title = text(input.title, 200), time = text(input.time)
+  const items = checklistItems(input.items)
+  if (!title || !items.length || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) fail('Укажите название, пункты чек-листа и время')
   return { title, time, items: JSON.stringify(items) }
 }
 
@@ -144,7 +149,8 @@ function addTask(user: Person, input: Operation, offset: number) {
   const result = db.prepare(`INSERT INTO tasks (title, description, deadline, status, priority, assigned_to, created_by, department_id, claimed, require_comment, require_photo, require_review, shift_id) VALUES (?, ?, ?, 'новая', ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(title, description, deadline, priority, target.employee, user.id, target.department, target.claimed, input.require_comment ? 1 : 0, input.require_photo ? 1 : 0, initiative ? 0 : input.require_review ? 1 : 0, initiative ? null : shiftId)
   db.prepare('UPDATE tasks SET reminder_hours = ? WHERE id = ?').run(reminderHours(input.reminder_hours), result.lastInsertRowid)
   if (initiative) db.prepare('UPDATE tasks SET initiative = 1 WHERE id = ?').run(result.lastInsertRowid)
-  db.prepare('UPDATE tasks SET client_id = ? WHERE id = ?').run(input.id, result.lastInsertRowid)
+  const items = checklistItems(input.items)
+  db.prepare('UPDATE tasks SET client_id = ?, checklist_items = ? WHERE id = ?').run(input.id, items.length ? JSON.stringify(items.map(text => ({ text, checked: false }))) : null, result.lastInsertRowid)
   audit(Number(result.lastInsertRowid), user.id, 'Задача создана', '', photo, mime)
   for (const id of new Set([user.id, ...(target.department ? departmentMembers(target.department).map(person => person.id) : [target.employee])])) notify(id, `Новая задача: ${title}`)
 }

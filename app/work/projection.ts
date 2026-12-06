@@ -11,6 +11,7 @@ export function projectTasks(tasks: Task[], pending: Pending[], userId: number) 
       projected.unshift({
         id: -Number.parseInt(operation.id.replace(/-/g, '').slice(0, 12), 16),
         reminder_hours: operation.reminder_hours === undefined || operation.reminder_hours === 'previous-day' ? null : Number(operation.reminder_hours),
+        checklist: Array.isArray(operation.items) && operation.items.length ? operation.items.map(text => ({ text: String(text), checked: false })) : undefined,
         client_id: operation.id, initiative: Number(operation.kind === 'initiative'), deleted: 0, deletion_requested: 0,
         title: String(operation.title), description: String(operation.description),
         deadline: parseDeadline(operation.deadline, offset) ?? NaN, priority: String(operation.priority || 'средний'),
